@@ -1,16 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import Matter from 'matter-js';
-import { supabase } from '@/integrations/supabase/client';
+import { useSocialLinks } from '@/hooks/useSocialLinks';
+import { BlockLauncher } from '@/blocks/BlockLauncher';
 import { getPlatformVisuals } from '@/lib/social-platforms';
-
-interface SocialLink {
-  id: string;
-  name: string;
-  handle: string;
-  url: string;
-  description: string | null;
-  display_order: number;
-}
 
 type Piece =
   | {
@@ -18,101 +10,9 @@ type Piece =
       kind: 'name';
       label: string;
     }
-  | (SocialLink & {
+  | (ReturnType<typeof useSocialLinks>[number] & {
       kind: 'link';
     });
-
-const GITHUB_SOCIAL_LINK: SocialLink = {
-  id: 'github-coah80',
-  name: 'GitHub',
-  handle: 'coah80',
-  url: 'https://github.com/coah80',
-  description: 'my github',
-  display_order: 1,
-};
-
-const FALLBACK_SOCIAL_LINKS: SocialLink[] = [
-  {
-    id: 'fallback-kofi',
-    name: 'Ko-Fi',
-    handle: 'colevr',
-    url: 'https://ko-fi.com/colevr',
-    description: 'Donate to me, Commission me, or check out my portfolio!',
-    display_order: 0,
-  },
-  {
-    id: 'fallback-twitch',
-    name: 'Twitch',
-    handle: '@coahlive',
-    url: 'https://www.twitch.tv/coahlive',
-    description: 'i go live here sometimes',
-    display_order: 2,
-  },
-  {
-    id: 'fallback-youtube',
-    name: 'YouTube',
-    handle: 'coah80',
-    url: 'https://www.youtube.com/@coah80',
-    description: 'my youtube, maybe ill post some day...',
-    display_order: 3,
-  },
-  {
-    id: 'fallback-steam',
-    name: 'Steam',
-    handle: 'colevr',
-    url: 'https://steamcommunity.com/id/colevryt/',
-    description: 'my steam',
-    display_order: 4,
-  },
-  {
-    id: 'fallback-tiktok',
-    name: 'TikTok',
-    handle: 'coah.80',
-    url: 'https://www.tiktok.com/@coah.80',
-    description: 'my tiktok',
-    display_order: 5,
-  },
-  {
-    id: 'fallback-twitter',
-    name: 'Twitter',
-    handle: 'coah80',
-    url: 'https://x.com/coah80',
-    description: 'my twitter',
-    display_order: 6,
-  },
-  {
-    id: 'fallback-discord',
-    name: 'Discord',
-    handle: 'coah80',
-    url: 'https://discord.gg/VZKzu63qJ3',
-    description: 'my discord server',
-    display_order: 7,
-  },
-  {
-    id: 'fallback-email',
-    name: 'Email',
-    handle: 'coah@coah80.com',
-    url: 'mailto:coah@coah80.com',
-    description: 'business, sponsors, and questions',
-    display_order: 8,
-  },
-];
-
-const getPlatformColors = (name: string, url: string) => {
-  const key = `${name} ${url}`.toLowerCase();
-
-  if (key.includes('youtube')) return { solid: '#ff0000', accent: '#ff4b4b' };
-  if (key.includes('twitch')) return { solid: '#9146ff', accent: '#a970ff' };
-  if (key.includes('github')) return { solid: '#c9d1d9', accent: '#8b949e' };
-  if (key.includes('discord')) return { solid: '#5865f2', accent: '#7983f5' };
-  if (key.includes('steam')) return { solid: '#66c0f4', accent: '#86cef7' };
-  if (key.includes('tiktok')) return { solid: '#fe2c55', accent: '#ff6f8c' };
-  if (key.includes('ko-fi') || key.includes('kofi')) return { solid: '#13c3ff', accent: '#64d9ff' };
-  if (key.includes('twitter') || key.includes('x.com')) return { solid: '#1d9bf0', accent: '#63b9f7' };
-  if (key.includes('mail')) return { solid: '#0ea5e9', accent: '#67c7f4' };
-
-  return { solid: '#bac2de', accent: '#7f849c' };
-};
 
 const WALL_SIZE = 200;
 const MAX_SPEED = 40;
@@ -154,26 +54,16 @@ type DragState = {
   velocityY: number;
 };
 
-const normalizeSocialLinks = (links: SocialLink[]) =>
-  links.map((link) => {
-    const key = `${link.name} ${link.url}`.toLowerCase();
-    if (key.includes('discord')) {
-      return {
-        ...link,
-        url: 'https://discord.gg/VZKzu63qJ3',
-      };
-    }
-
-    if (!key.includes('tiktok')) return link;
-
-    return {
-      ...link,
-      handle: 'coah.80',
-      url: 'https://www.tiktok.com/@coah.80',
-    };
-  });
-
 const HomePage = () => {
+  const links = useSocialLinks();
+  return (
+    <BlockLauncher links={links}>
+      <GravityScene displayedSocialLinks={links} />
+    </BlockLauncher>
+  );
+};
+
+const GravityScene = ({ displayedSocialLinks }: { displayedSocialLinks: ReturnType<typeof useSocialLinks> }) => {
   const sceneRef = useRef<HTMLElement | null>(null);
   const engineRef = useRef<Matter.Engine | null>(null);
   const elementsRef = useRef(new Map<string, HTMLElement>());
@@ -208,7 +98,6 @@ const HomePage = () => {
     lastOpenedId: '',
     lastOpenedAt: 0,
   });
-  const [socialLinks, setSocialLinks] = useState<SocialLink[]>(normalizeSocialLinks(FALLBACK_SOCIAL_LINKS));
   const [sceneVersion, setSceneVersion] = useState(0);
 
   const rotateForScreen = useCallback((rawX: number, rawY: number) => {
@@ -258,27 +147,6 @@ const HomePage = () => {
     },
     [rotateForScreen],
   );
-
-  useEffect(() => {
-    let isMounted = true;
-
-    const fetchLinks = async () => {
-      const { data, error } = await supabase
-        .from('social_links')
-        .select('*')
-        .eq('is_published', true)
-        .order('display_order', { ascending: true });
-
-      if (!isMounted || error || !data?.length) return;
-      setSocialLinks(normalizeSocialLinks(data));
-    };
-
-    fetchLinks();
-
-    return () => {
-      isMounted = false;
-    };
-  }, []);
 
   useEffect(() => {
     const handleMove = (event: PointerEvent | MouseEvent) => {
@@ -526,17 +394,6 @@ const HomePage = () => {
     }
   }, []);
 
-  const displayedSocialLinks = useMemo(() => {
-    const hasGithub = socialLinks.some((link) => {
-      const key = `${link.name} ${link.url}`.toLowerCase();
-      return key.includes('github');
-    });
-
-    if (hasGithub) return socialLinks;
-
-    return [...socialLinks, GITHUB_SOCIAL_LINK].sort((a, b) => a.display_order - b.display_order);
-  }, [socialLinks]);
-
   const pieces = useMemo<Piece[]>(
     () => [
       { id: 'coah-name', kind: 'name', label: 'coah.' },
@@ -654,10 +511,8 @@ const HomePage = () => {
     engineRef.current = engine;
     const runner = Matter.Runner.create();
     const bounds = scene.getBoundingClientRect();
-    const width = Math.max(bounds.width, 320);
-    const height = Math.max(bounds.height, 420);
-    const floorInset = window.matchMedia('(pointer: coarse)').matches ? 22 : 0;
-    const playHeight = Math.max(360, height - floorInset);
+    const width = bounds.width;
+    const playHeight = bounds.height - parseFloat(getComputedStyle(scene).paddingBottom);
     const wallOptions: Matter.IChamferableBodyDefinition = {
       isStatic: true,
       restitution: 0,
@@ -670,6 +525,7 @@ const HomePage = () => {
       Matter.Bodies.rectangle(-WALL_SIZE / 2, playHeight / 2, WALL_SIZE, playHeight + WALL_SIZE * 2, wallOptions),
       Matter.Bodies.rectangle(width + WALL_SIZE / 2, playHeight / 2, WALL_SIZE, playHeight + WALL_SIZE * 2, wallOptions),
     ];
+    const bodyMetrics = bodyMetricsRef.current;
     const bodiesById = new Map<string, Matter.Body>();
     const bodySizesById = new Map<string, { width: number; height: number }>();
     const visualOffsetsById = new Map<string, { x: number; y: number }>();
@@ -765,7 +621,9 @@ const HomePage = () => {
         const row = Math.floor(index / 3);
         const xBase = width * (0.28 + column * 0.22);
         const x = clamp(xBase + (row % 2 === 0 ? -18 : 18), pieceWidth / 2 + 12, width - pieceWidth / 2 - 12);
-        const y = piece.kind === 'name' ? Math.min(120, playHeight * 0.2) : 120 + row * 72 + column * 14;
+        const y = piece.kind === 'name'
+          ? Math.min(120, playHeight * 0.2)
+          : Math.min(120 + row * 72 + column * 14, playHeight - pieceHeight / 2);
         let body: Matter.Body;
 
         if (piece.kind === 'name') {
@@ -801,7 +659,8 @@ const HomePage = () => {
     bodiesByIdRef.current = bodiesById;
 
     const pulseHaptic = (event: Matter.IEventCollision<Matter.Engine>) => {
-      const canVibrate = window.matchMedia('(pointer: coarse)').matches && 'vibrate' in navigator;
+      const canVibrate = window.matchMedia('(pointer: coarse)').matches && 'vibrate' in navigator &&
+        (!navigator.userActivation || navigator.userActivation.hasBeenActive);
       if (!canVibrate) return;
 
       const hasImpact = event.pairs.some((pair) => {
@@ -870,7 +729,7 @@ const HomePage = () => {
         element.style.opacity = '1';
 
         if (size) {
-          bodyMetricsRef.current.set(id, {
+          bodyMetrics.set(id, {
             x: visualX,
             y: visualY,
             width: renderedWidth || size.width,
@@ -898,7 +757,7 @@ const HomePage = () => {
       clearDragState();
       bodiesByIdRef.current.clear();
       physicsBodiesRef.current = [];
-      bodyMetricsRef.current.clear();
+      bodyMetrics.clear();
     };
   }, [pieces, sceneVersion]);
 
@@ -1036,11 +895,12 @@ const HomePage = () => {
       onPointerMoveCapture={handleScenePointerMoveCapture}
       onPointerUpCapture={handleScenePointerUpCapture}
       onPointerCancelCapture={handleScenePointerCancelCapture}
-      className="fixed inset-0 h-[100dvh] max-h-[100dvh] w-full overflow-hidden overscroll-none bg-ctp-base text-ctp-text touch-none select-none"
+      className="gravity-scene fixed inset-0 h-[100dvh] max-h-[100dvh] w-full overflow-hidden overscroll-none bg-ctp-base text-ctp-text touch-none select-none"
     >
       <div aria-hidden="true" className="pointer-events-none absolute inset-0">
-        <div className="absolute inset-x-0 bottom-10 h-px bg-ctp-surface1/50" />
-        <div className="absolute bottom-0 left-0 right-0 h-10 bg-ctp-crust/35" />
+        <div className="gravity-floor absolute inset-x-0 bottom-0 h-10 bg-ctp-crust/35">
+          <div className="absolute inset-x-0 bottom-full h-px bg-ctp-surface1/50" />
+        </div>
       </div>
 
       <div
@@ -1056,7 +916,7 @@ const HomePage = () => {
             <div
               key={piece.id}
               ref={registerElement(piece.id)}
-              className="pointer-events-none absolute left-0 top-0 z-10 cursor-grab whitespace-nowrap font-heading text-7xl font-black leading-none text-ctp-text opacity-0 active:cursor-grabbing sm:text-8xl md:text-9xl lg:text-[10rem]"
+              className="gravity-name pointer-events-none absolute left-0 top-0 z-10 cursor-grab whitespace-nowrap font-heading text-7xl font-black leading-none text-ctp-text opacity-0 active:cursor-grabbing sm:text-8xl md:text-9xl lg:text-[10rem]"
             >
               coah<span className="text-ctp-mauve">.</span>
             </div>
@@ -1064,7 +924,6 @@ const HomePage = () => {
         }
 
         const { icon: IconComponent } = getPlatformVisuals(piece.name, piece.url);
-        const colors = getPlatformColors(piece.name, piece.url);
 
         return (
           <a
@@ -1080,11 +939,11 @@ const HomePage = () => {
             data-gravity-link-id={piece.id}
             draggable={false}
             style={{
-              borderColor: colors.accent,
+              borderColor: piece.borderColor,
             }}
           >
             <span className="pointer-events-none grid h-9 w-9 flex-none place-items-center">
-              <IconComponent className="h-5 w-5" style={{ color: colors.solid }} />
+              <IconComponent className="h-5 w-5" style={{ color: piece.solid }} />
             </span>
             <span className="pointer-events-none hidden min-w-0 flex-1 sm:block">
               <span className="block truncate font-data text-base font-bold leading-tight text-ctp-text">
