@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import Matter from 'matter-js';
 import { useSocialLinks } from '@/hooks/useSocialLinks';
 import { BlockLauncher } from '@/blocks/BlockLauncher';
 import { getPlatformVisuals } from '@/lib/social-platforms';
+import { buildNameShapes } from '@/physics/glyphs';
+import type { Body } from '@/physics/types';
+import { World } from '@/physics/world';
 
 type Piece =
   | {
@@ -14,15 +16,15 @@ type Piece =
       kind: 'link';
     });
 
-const WALL_SIZE = 200;
-const MAX_SPEED = 40;
-const MAX_ANGULAR_SPEED = 0.42;
-const DESKTOP_GRAVITY_Y = 0.74;
-const MOBILE_GRAVITY_SCALE = 0.56;
-const MOBILE_GRAVITY_LIMIT = 0.72;
-const WINDOW_SHAKE_THRESHOLD = 5.5;
-const WINDOW_SHAKE_COOLDOWN = 85;
-const WINDOW_SHAKE_VECTOR_SCALE = 32;
+const wallThickness = 220;
+const maxKickSpeed = 1650;
+const maxKickAngular = 14;
+const desktopGravityY = 1120;
+const mobileGravityScale = 1040;
+const mobileGravityLimit = 1280;
+const windowShakeThreshold = 5.5;
+const windowShakeCooldown = 85;
+const windowShakeVectorScale = 32;
 
 const clamp = (value: number, min: number, max: number) => Math.min(Math.max(value, min), max);
 
@@ -32,26 +34,6 @@ type DeviceMotionEventWithPermission = typeof DeviceMotionEvent & {
 
 type DeviceOrientationEventWithPermission = typeof DeviceOrientationEvent & {
   requestPermission?: () => Promise<PermissionState>;
-};
-
-type BodyMetrics = {
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-  angle: number;
-};
-
-type DragState = {
-  activeId: string;
-  body: Matter.Body | null;
-  offsetX: number;
-  offsetY: number;
-  lastX: number;
-  lastY: number;
-  lastAt: number;
-  velocityX: number;
-  velocityY: number;
 };
 
 const HomePage = () => {
@@ -65,22 +47,11 @@ const HomePage = () => {
 
 const GravityScene = ({ displayedSocialLinks }: { displayedSocialLinks: ReturnType<typeof useSocialLinks> }) => {
   const sceneRef = useRef<HTMLElement | null>(null);
-  const engineRef = useRef<Matter.Engine | null>(null);
+  const floorRef = useRef<HTMLDivElement | null>(null);
+  const worldRef = useRef<World | null>(null);
   const elementsRef = useRef(new Map<string, HTMLElement>());
-  const bodiesByIdRef = useRef(new Map<string, Matter.Body>());
-  const physicsBodiesRef = useRef<Matter.Body[]>([]);
-  const bodyMetricsRef = useRef(new Map<string, BodyMetrics>());
-  const dragStateRef = useRef<DragState>({
-    activeId: '',
-    body: null,
-    offsetX: 0,
-    offsetY: 0,
-    lastX: 0,
-    lastY: 0,
-    lastAt: 0,
-    velocityX: 0,
-    velocityY: 0,
-  });
+  const bodiesByIdRef = useRef(new Map<string, Body>());
+  const dynamicBodiesRef = useRef<Body[]>([]);
   const tiltPermissionRequestedRef = useRef(false);
   const motionGravityActiveRef = useRef(false);
   const lastHapticAtRef = useRef(0);
@@ -88,6 +59,7 @@ const GravityScene = ({ displayedSocialLinks }: { displayedSocialLinks: ReturnTy
   const lastGravityVectorRef = useRef<{ x: number; y: number; at: number } | null>(null);
   const lastTiltKickAtRef = useRef(0);
   const lastShakeAtRef = useRef(0);
+  const draggingRef = useRef(false);
   const clickStateRef = useRef({
     activeId: '',
     startX: 0,
@@ -123,26 +95,22 @@ const GravityScene = ({ displayedSocialLinks }: { displayedSocialLinks: ReturnTy
 
   const kickBodies = useCallback(
     (rawX: number, rawY: number, rawZ: number, strength: number, rotateWithScreen = true) => {
-      const bodies = physicsBodiesRef.current;
-      if (!bodies.length) return;
+      const world = worldRef.current;
+      const bodies = dynamicBodiesRef.current;
+      if (!world || !bodies.length) return;
 
+      world.wakeAll();
       const { x, y } = rotateWithScreen ? rotateForScreen(rawX, rawY) : { x: rawX, y: rawY };
-      const impulseX = clamp(-x, -1.35, 1.35) * 14.5 * strength;
-      const impulseY = clamp(-y, -1.35, 1.35) * 14.5 * strength;
-      const zLift = -clamp(Math.abs(rawZ), 0, 1.35) * 7 * strength;
+      const impulseX = clamp(-x, -1.35, 1.35) * 680 * strength;
+      const impulseY = clamp(-y, -1.35, 1.35) * 680 * strength;
+      const zLift = -clamp(Math.abs(rawZ), 0, 1.35) * 340 * strength;
 
       for (const body of bodies) {
-        const jitterX = (Math.random() - 0.5) * 3.9 * strength;
-        const jitterY = (Math.random() - 0.5) * 3.9 * strength;
-
-        Matter.Body.setVelocity(body, {
-          x: clamp(body.velocity.x + impulseX + jitterX, -MAX_SPEED, MAX_SPEED),
-          y: clamp(body.velocity.y + impulseY + zLift + jitterY, -MAX_SPEED, MAX_SPEED),
-        });
-        Matter.Body.setAngularVelocity(
-          body,
-          clamp(body.angularVelocity + (Math.random() - 0.5) * 0.36 * strength, -MAX_ANGULAR_SPEED, MAX_ANGULAR_SPEED),
-        );
+        const jitterX = (Math.random() - 0.5) * 190 * strength;
+        const jitterY = (Math.random() - 0.5) * 190 * strength;
+        body.vx = clamp(body.vx + impulseX + jitterX, -maxKickSpeed, maxKickSpeed);
+        body.vy = clamp(body.vy + impulseY + zLift + jitterY, -maxKickSpeed, maxKickSpeed);
+        body.w = clamp(body.w + (Math.random() - 0.5) * 9 * strength, -maxKickAngular, maxKickAngular);
       }
     },
     [rotateForScreen],
@@ -152,9 +120,7 @@ const GravityScene = ({ displayedSocialLinks }: { displayedSocialLinks: ReturnTy
     const handleMove = (event: PointerEvent | MouseEvent) => {
       const state = clickStateRef.current;
       if (!state.activeId) return;
-
-      const moved = Math.hypot(event.clientX - state.startX, event.clientY - state.startY);
-      if (moved > 7) {
+      if (Math.hypot(event.clientX - state.startX, event.clientY - state.startY) > 7) {
         state.dragged = true;
       }
     };
@@ -165,7 +131,6 @@ const GravityScene = ({ displayedSocialLinks }: { displayedSocialLinks: ReturnTy
         state.lastDraggedId = state.activeId;
         state.lastDraggedAt = performance.now();
       }
-
       state.activeId = '';
       state.dragged = false;
     };
@@ -191,12 +156,11 @@ const GravityScene = ({ displayedSocialLinks }: { displayedSocialLinks: ReturnTy
     const observer = new ResizeObserver(() => {
       window.clearTimeout(resizeTimer);
       resizeTimer = window.setTimeout(() => {
-        setSceneVersion((version) => version + 1);
+        setSceneVersion(version => version + 1);
       }, 140);
     });
 
     observer.observe(scene);
-
     return () => {
       window.clearTimeout(resizeTimer);
       observer.disconnect();
@@ -205,13 +169,9 @@ const GravityScene = ({ displayedSocialLinks }: { displayedSocialLinks: ReturnTy
 
   useEffect(() => {
     let cancelled = false;
-
     document.fonts?.ready.then(() => {
-      if (!cancelled) {
-        setSceneVersion((version) => version + 1);
-      }
+      if (!cancelled) setSceneVersion(version => version + 1);
     });
-
     return () => {
       cancelled = true;
     };
@@ -223,28 +183,27 @@ const GravityScene = ({ displayedSocialLinks }: { displayedSocialLinks: ReturnTy
     if (!isTouchDevice || !canUseMotion) return;
 
     const applyScreenGravity = (rawX: number, rawY: number) => {
-      const engine = engineRef.current;
-      if (!engine) return;
+      const world = worldRef.current;
+      if (!world) return;
 
       const { x, y } = rotateForScreen(rawX, rawY);
       const nextGravity = {
-        x: clamp(-x * MOBILE_GRAVITY_SCALE, -MOBILE_GRAVITY_LIMIT, MOBILE_GRAVITY_LIMIT),
-        y: clamp(-y * MOBILE_GRAVITY_SCALE, -MOBILE_GRAVITY_LIMIT, MOBILE_GRAVITY_LIMIT),
+        x: clamp(-x * mobileGravityScale, -mobileGravityLimit, mobileGravityLimit),
+        y: clamp(-y * mobileGravityScale, -mobileGravityLimit, mobileGravityLimit),
       };
       const now = performance.now();
       const previousGravity = lastGravityVectorRef.current;
 
-      engine.gravity.x = nextGravity.x;
-      engine.gravity.y = nextGravity.y;
+      world.setGravity(nextGravity.x, nextGravity.y);
 
       if (previousGravity) {
-        const deltaX = nextGravity.x - previousGravity.x;
-        const deltaY = nextGravity.y - previousGravity.y;
+        const deltaX = (nextGravity.x - previousGravity.x) / mobileGravityLimit;
+        const deltaY = (nextGravity.y - previousGravity.y) / mobileGravityLimit;
         const delta = Math.hypot(deltaX, deltaY);
 
-        if (delta > 0.14 && now - lastTiltKickAtRef.current > 70) {
+        if (delta > 0.18 && now - lastTiltKickAtRef.current > 70) {
           lastTiltKickAtRef.current = now;
-          kickBodies(deltaX * 2.55, deltaY * 2.55, 0, clamp(delta * 3.25, 0.3, 1.45));
+          kickBodies(deltaX * 1.9, deltaY * 1.9, 0, clamp(delta * 2.4, 0.3, 1.35));
         }
       }
 
@@ -270,15 +229,10 @@ const GravityScene = ({ displayedSocialLinks }: { displayedSocialLinks: ReturnTy
       const jerk = previous ? Math.hypot(x - previous.x, y - previous.y, z - previous.z) : 0;
       const shake = Math.max(movement, jerk * 0.85);
       const impulseSource = previous && jerk > movement * 0.75
-        ? {
-            x: x - previous.x,
-            y: y - previous.y,
-            z: z - previous.z,
-          }
+        ? { x: x - previous.x, y: y - previous.y, z: z - previous.z }
         : { x, y, z };
 
       lastMotionSampleRef.current = { x, y, z, at: now };
-
       if (shake < 4.1 || now - lastShakeAtRef.current < 65) return;
 
       lastShakeAtRef.current = now;
@@ -288,14 +242,11 @@ const GravityScene = ({ displayedSocialLinks }: { displayedSocialLinks: ReturnTy
         impulseSource.z / 9.8,
         clamp((shake - 3) / 9, 0.48, 2.15),
       );
-      if ('vibrate' in navigator) {
-        navigator.vibrate(12);
-      }
+      if ('vibrate' in navigator) navigator.vibrate(12);
     };
 
     const handleOrientation = (event: DeviceOrientationEvent) => {
       if (motionGravityActiveRef.current || event.beta == null || event.gamma == null) return;
-
       applyScreenGravity(
         Math.sin(event.gamma * (Math.PI / 180)),
         Math.sin(Math.PI / 4 + event.beta * (Math.PI / 180)),
@@ -321,14 +272,10 @@ const GravityScene = ({ displayedSocialLinks }: { displayedSocialLinks: ReturnTy
     let lastSample: { x: number; y: number; vx: number; vy: number; at: number } | null = null;
     let lastKickAt = 0;
     const getWindowPosition = () => {
-      const positionedWindow = window as Window & {
-        screenLeft?: number;
-        screenTop?: number;
-      };
-
+      const positioned = window as Window & { screenLeft?: number; screenTop?: number };
       return {
-        x: positionedWindow.screenX ?? positionedWindow.screenLeft ?? 0,
-        y: positionedWindow.screenY ?? positionedWindow.screenTop ?? 0,
+        x: positioned.screenX ?? positioned.screenLeft ?? 0,
+        y: positioned.screenY ?? positioned.screenTop ?? 0,
       };
     };
 
@@ -346,7 +293,7 @@ const GravityScene = ({ displayedSocialLinks }: { displayedSocialLinks: ReturnTy
         const jerk = Math.hypot(jerkX, jerkY);
         const shake = Math.max(movement * 0.65, jerk);
 
-        if (shake > WINDOW_SHAKE_THRESHOLD && now - lastKickAt > WINDOW_SHAKE_COOLDOWN) {
+        if (shake > windowShakeThreshold && now - lastKickAt > windowShakeCooldown) {
           const useJerk = jerk > movement * 0.7;
           const sourceX = useJerk ? jerkX : vx;
           const sourceY = useJerk ? jerkY : vy;
@@ -354,8 +301,8 @@ const GravityScene = ({ displayedSocialLinks }: { displayedSocialLinks: ReturnTy
 
           lastKickAt = now;
           kickBodies(
-            sourceX / WINDOW_SHAKE_VECTOR_SCALE,
-            sourceY / WINDOW_SHAKE_VECTOR_SCALE,
+            sourceX / windowShakeVectorScale,
+            sourceY / windowShakeVectorScale,
             shake / 48,
             strength,
             false,
@@ -371,10 +318,7 @@ const GravityScene = ({ displayedSocialLinks }: { displayedSocialLinks: ReturnTy
     };
 
     frameId = window.requestAnimationFrame(sampleWindowMotion);
-
-    return () => {
-      window.cancelAnimationFrame(frameId);
-    };
+    return () => window.cancelAnimationFrame(frameId);
   }, [kickBodies]);
 
   const requestDeviceTilt = useCallback(async () => {
@@ -397,367 +341,242 @@ const GravityScene = ({ displayedSocialLinks }: { displayedSocialLinks: ReturnTy
   const pieces = useMemo<Piece[]>(
     () => [
       { id: 'coah-name', kind: 'name', label: 'coah.' },
-      ...displayedSocialLinks.map((link) => ({ ...link, kind: 'link' as const })),
+      ...displayedSocialLinks.map(link => ({ ...link, kind: 'link' as const })),
     ],
     [displayedSocialLinks],
   );
 
   const registerElement = useCallback(
     (id: string) => (node: HTMLElement | null) => {
-      if (node) {
-        elementsRef.current.set(id, node);
-        return;
-      }
-
-      elementsRef.current.delete(id);
+      if (node) elementsRef.current.set(id, node);
+      else elementsRef.current.delete(id);
     },
     [],
   );
 
   const linkUrlById = useMemo(
-    () => new Map(displayedSocialLinks.map((link) => [link.id, link.url])),
+    () => new Map(displayedSocialLinks.map(link => [link.id, link.url])),
     [displayedSocialLinks],
   );
 
   const getScenePoint = (clientX: number, clientY: number) => {
     const scene = sceneRef.current;
     if (!scene) return null;
-
-    const sceneRect = scene.getBoundingClientRect();
-    return {
-      x: clientX - sceneRect.left,
-      y: clientY - sceneRect.top,
-    };
-  };
-
-  const findMetricsHit = (clientX: number, clientY: number, allowedIds: Set<string>, padding = 6) => {
-    const point = getScenePoint(clientX, clientY);
-    if (!point) return '';
-
-    let bestHit: { id: string; distance: number } | null = null;
-
-    bodyMetricsRef.current.forEach((metrics, id) => {
-      if (!allowedIds.has(id)) return;
-
-      const dx = point.x - metrics.x;
-      const dy = point.y - metrics.y;
-      const cos = Math.cos(-metrics.angle);
-      const sin = Math.sin(-metrics.angle);
-      const localX = dx * cos - dy * sin;
-      const localY = dx * sin + dy * cos;
-      const inside =
-        Math.abs(localX) <= metrics.width / 2 + padding &&
-        Math.abs(localY) <= metrics.height / 2 + padding;
-
-      if (!inside) return;
-
-      const distance = Math.hypot(dx, dy);
-      if (!bestHit || distance < bestHit.distance) {
-        bestHit = {
-          id,
-          distance,
-        };
-      }
-    });
-
-    return bestHit?.id || '';
-  };
-
-  const findDraggableHit = (clientX: number, clientY: number) => {
-    const point = getScenePoint(clientX, clientY);
-    if (!point) return '';
-
-    let bestHit: { id: string; distance: number } | null = null;
-
-    bodiesByIdRef.current.forEach((body, id) => {
-      const parts = body.parts.length > 1 ? body.parts.slice(1) : [body];
-      if (!Matter.Query.point(parts, point).length) return;
-
-      const distance = Math.hypot(point.x - body.position.x, point.y - body.position.y);
-      if (!bestHit || distance < bestHit.distance) {
-        bestHit = { id, distance };
-      }
-    });
-
-    if (bestHit) return bestHit.id;
-
-    return findMetricsHit(clientX, clientY, new Set(pieces.map((piece) => piece.id)), 8);
-  };
-
-  const clearDragState = () => {
-    dragStateRef.current = {
-      activeId: '',
-      body: null,
-      offsetX: 0,
-      offsetY: 0,
-      lastX: 0,
-      lastY: 0,
-      lastAt: 0,
-      velocityX: 0,
-      velocityY: 0,
-    };
+    const rect = scene.getBoundingClientRect();
+    return { x: clientX - rect.left, y: clientY - rect.top };
   };
 
   useLayoutEffect(() => {
     const scene = sceneRef.current;
     if (!scene) return;
 
-    const engine = Matter.Engine.create({
-      gravity: {
-        x: 0,
-        y: DESKTOP_GRAVITY_Y,
-      },
-    });
-    engineRef.current = engine;
-    const runner = Matter.Runner.create();
-    const bounds = scene.getBoundingClientRect();
-    const width = bounds.width;
-    const playHeight = bounds.height - parseFloat(getComputedStyle(scene).paddingBottom);
-    const wallOptions: Matter.IChamferableBodyDefinition = {
+    const world = new World();
+    world.gravityY = desktopGravityY;
+    worldRef.current = world;
+
+    const sceneRect = scene.getBoundingClientRect();
+    const width = sceneRect.width;
+    const floorRect = floorRef.current?.getBoundingClientRect();
+    const floorHeight = floorRect ? Math.max(0, sceneRect.bottom - floorRect.top) : 40;
+    const playHeight = Math.max(180, sceneRect.height - floorHeight);
+
+    world.setBounds(width, playHeight);
+    world.addBody({
+      id: 'wall-floor',
+      x: width / 2,
+      y: playHeight + wallThickness / 2,
       isStatic: true,
-      restitution: 0,
-      friction: 0.2,
-      render: { visible: false },
-    };
-    const walls = [
-      Matter.Bodies.rectangle(width / 2, playHeight + WALL_SIZE / 2, width + WALL_SIZE * 2, WALL_SIZE, wallOptions),
-      Matter.Bodies.rectangle(width / 2, -WALL_SIZE / 2, width + WALL_SIZE * 2, WALL_SIZE, wallOptions),
-      Matter.Bodies.rectangle(-WALL_SIZE / 2, playHeight / 2, WALL_SIZE, playHeight + WALL_SIZE * 2, wallOptions),
-      Matter.Bodies.rectangle(width + WALL_SIZE / 2, playHeight / 2, WALL_SIZE, playHeight + WALL_SIZE * 2, wallOptions),
-    ];
-    const bodyMetrics = bodyMetricsRef.current;
-    const bodiesById = new Map<string, Matter.Body>();
-    const bodySizesById = new Map<string, { width: number; height: number }>();
-    const visualOffsetsById = new Map<string, { x: number; y: number }>();
+      friction: 0.42,
+      restitution: 0.12,
+      shapes: [{ kind: 'box', cx: 0, cy: 0, hx: width / 2 + wallThickness, hy: wallThickness / 2, radius: 0 }],
+    });
+    world.addBody({
+      id: 'wall-ceiling',
+      x: width / 2,
+      y: -wallThickness / 2,
+      isStatic: true,
+      friction: 0.25,
+      restitution: 0.1,
+      shapes: [{ kind: 'box', cx: 0, cy: 0, hx: width / 2 + wallThickness, hy: wallThickness / 2, radius: 0 }],
+    });
+    world.addBody({
+      id: 'wall-left',
+      x: -wallThickness / 2,
+      y: playHeight / 2,
+      isStatic: true,
+      friction: 0.25,
+      restitution: 0.12,
+      shapes: [{ kind: 'box', cx: 0, cy: 0, hx: wallThickness / 2, hy: playHeight / 2 + wallThickness, radius: 0 }],
+    });
+    world.addBody({
+      id: 'wall-right',
+      x: width + wallThickness / 2,
+      y: playHeight / 2,
+      isStatic: true,
+      friction: 0.25,
+      restitution: 0.12,
+      shapes: [{ kind: 'box', cx: 0, cy: 0, hx: wallThickness / 2, hy: playHeight / 2 + wallThickness, radius: 0 }],
+    });
 
-    const createNameBody = (x: number, y: number, pieceWidth: number, pieceHeight: number) => {
-      const stroke = Math.max(13, pieceHeight * 0.12);
-      const letterHeight = pieceHeight * 0.54;
-      const letterWidth = pieceWidth * 0.15;
-      const topY = y - letterHeight * 0.28;
-      const midY = y + letterHeight * 0.02;
-      const bottomY = y + letterHeight * 0.31;
-      const verticalHeight = letterHeight * 0.78;
-      const horizontalWidth = letterWidth * 0.74;
-      const dotSize = Math.max(16, pieceHeight * 0.15);
-      const letterCenters = [
-        x - pieceWidth * 0.38,
-        x - pieceWidth * 0.19,
-        x + pieceWidth * 0.01,
-        x + pieceWidth * 0.22,
-      ];
-      const letterOptions: Matter.IChamferableBodyDefinition = {
-        chamfer: { radius: Math.min(9, stroke / 2) },
-        density: 0.001,
-        friction: 0.2,
-        frictionAir: 0.01,
-        restitution: 0,
-      };
-      const createVertical = (centerX: number, centerY = midY, height = verticalHeight) =>
-        Matter.Bodies.rectangle(centerX, centerY, stroke, height, letterOptions);
-      const createHorizontal = (centerX: number, centerY: number, width = horizontalWidth) =>
-        Matter.Bodies.rectangle(centerX, centerY, width, stroke, letterOptions);
-      const parts = [
-        createVertical(letterCenters[0] - letterWidth * 0.3),
-        createHorizontal(letterCenters[0] + letterWidth * 0.06, topY),
-        createHorizontal(letterCenters[0] + letterWidth * 0.06, bottomY),
-
-        createVertical(letterCenters[1] - letterWidth * 0.32),
-        createVertical(letterCenters[1] + letterWidth * 0.32),
-        createHorizontal(letterCenters[1], topY),
-        createHorizontal(letterCenters[1], bottomY),
-
-        createVertical(letterCenters[2] + letterWidth * 0.32),
-        createVertical(letterCenters[2] - letterWidth * 0.26, y + letterHeight * 0.12, letterHeight * 0.42),
-        createHorizontal(letterCenters[2], topY),
-        createHorizontal(letterCenters[2] + letterWidth * 0.02, midY),
-        createHorizontal(letterCenters[2] + letterWidth * 0.02, bottomY),
-
-        createVertical(letterCenters[3] - letterWidth * 0.33),
-        createVertical(letterCenters[3] + letterWidth * 0.28, y + letterHeight * 0.13, letterHeight * 0.52),
-        createHorizontal(letterCenters[3], midY),
-
-        Matter.Bodies.circle(x + pieceWidth * 0.43, y + letterHeight * 0.36, dotSize / 2, {
-          density: 0.001,
-          friction: 0.2,
-          frictionAir: 0.01,
-          restitution: 0,
-        }),
-      ];
-
-      const body = Matter.Body.create({
-        parts,
-        label: 'coah-name',
-        density: 0.001,
-        friction: 0.2,
-        frictionAir: 0.01,
-        restitution: 0,
+    const measured = new Map<string, { element: HTMLElement; width: number; height: number }>();
+    for (const piece of pieces) {
+      const element = elementsRef.current.get(piece.id);
+      if (!element) continue;
+      element.style.opacity = '0';
+      element.style.left = '0px';
+      element.style.top = '0px';
+      element.style.transform = 'none';
+      const rect = element.getBoundingClientRect();
+      const w = element.offsetWidth || rect.width;
+      const h = element.offsetHeight || rect.height;
+      measured.set(piece.id, {
+        element,
+        width: piece.kind === 'name' ? Math.max(w, 200) : Math.max(w, 56),
+        height: piece.kind === 'name' ? Math.max(h, 72) : Math.max(h, 56),
       });
+    }
 
-      return {
-        body,
-        visualOffset: {
-          x: x - body.position.x,
-          y: y - body.position.y,
-        },
-      };
-    };
+    const bodiesById = new Map<string, Body>();
+    const dynamicBodies: Body[] = [];
+    const nameMeasure = measured.get('coah-name');
+    const linkPieces = pieces.filter(piece => piece.kind === 'link');
+    const sampleLink = linkPieces.length ? measured.get(linkPieces[0].id) : undefined;
+    const cardW = sampleLink?.width ?? 56;
+    const cardH = sampleLink?.height ?? 56;
 
-    const bodies = pieces
-      .map((piece, index) => {
-        const element = elementsRef.current.get(piece.id);
-        if (!element) return null;
+    const gapX = cardW > 100 ? 22 : 16;
+    const gapY = cardW > 100 ? 18 : 16;
+    const maxCols = cardW > 100 ? 3 : 5;
+    const cols = Math.max(1, Math.min(maxCols, Math.floor((width - 24) / (cardW + gapX))));
+    const linkRows = Math.ceil(linkPieces.length / cols);
 
-        element.style.opacity = '0';
-        element.style.left = '0px';
-        element.style.top = '0px';
-        element.style.transform = 'none';
-        const rect = element.getBoundingClientRect();
-        const measuredWidth = element.offsetWidth || rect.width;
-        const measuredHeight = element.offsetHeight || rect.height;
-        const pieceWidth = piece.kind === 'name' ? Math.max(measuredWidth, 230) : Math.max(measuredWidth, 56);
-        const pieceHeight = piece.kind === 'name' ? Math.max(measuredHeight, 92) : Math.max(measuredHeight, 56);
-        const column = index % 3;
-        const row = Math.floor(index / 3);
-        const xBase = width * (0.28 + column * 0.22);
-        const x = clamp(xBase + (row % 2 === 0 ? -18 : 18), pieceWidth / 2 + 12, width - pieceWidth / 2 - 12);
-        const y = piece.kind === 'name'
-          ? Math.min(120, playHeight * 0.2)
-          : Math.min(120 + row * 72 + column * 14, playHeight - pieceHeight / 2);
-        let body: Matter.Body;
+    const nameH = nameMeasure?.height ?? 92;
+    const nameY = clamp(nameH * 0.5 + 16, nameH * 0.5 + 8, Math.max(nameH * 0.5 + 8, playHeight * 0.22));
+    const linksTop = nameY + nameH * 0.5 + gapY + cardH * 0.5;
+    const maxLinksSpan = Math.min(playHeight - cardH * 0.5 - 12 - linksTop, (cardH + gapY) * Math.max(1, linkRows - 1));
+    const stepY = linkRows > 1 ? Math.max(cardH * 0.85, maxLinksSpan / (linkRows - 1)) : 0;
 
-        if (piece.kind === 'name') {
-          const nameBody = createNameBody(x, y, pieceWidth, pieceHeight);
-          body = nameBody.body;
-          visualOffsetsById.set(piece.id, nameBody.visualOffset);
-        } else {
-          body = Matter.Bodies.rectangle(x, y, pieceWidth, pieceHeight, {
-                chamfer: { radius: 8 },
-                density: 0.001,
-                friction: 0.2,
-                frictionAir: 0.01,
-                restitution: 0,
-                label: piece.id,
-              });
-          visualOffsetsById.set(piece.id, { x: 0, y: 0 });
-        }
+    if (nameMeasure) {
+      const nameShapes = buildNameShapes(nameMeasure.element, nameMeasure.width, nameMeasure.height);
+      const body = world.addBody({
+        id: 'coah-name',
+        x: clamp(width * 0.5, nameMeasure.width * 0.5 + 10, width - nameMeasure.width * 0.5 - 10),
+        y: nameY,
+        angle: -0.04,
+        density: 0.0011,
+        friction: 0.36,
+        restitution: 0.14,
+        shapes: nameShapes,
+      });
+      body.vx = -40;
+      body.vy = -30;
+      body.w = -0.35;
+      bodiesById.set('coah-name', body);
+      dynamicBodies.push(body);
+    }
 
-        Matter.Body.setAngle(body, (index % 2 === 0 ? -1 : 1) * (0.06 + index * 0.008));
-        Matter.Body.setVelocity(body, {
-          x: (column - 1) * 1.4,
-          y: -1.2 + row * 0.35,
-        });
-        Matter.Body.setAngularVelocity(body, (index % 2 === 0 ? -1 : 1) * 0.025);
-        bodiesById.set(piece.id, body);
-        bodySizesById.set(piece.id, { width: pieceWidth, height: pieceHeight });
+    linkPieces.forEach((piece, index) => {
+      const size = measured.get(piece.id);
+      if (!size) return;
 
-        return body;
-      })
-      .filter(Boolean) as Matter.Body[];
+      const row = Math.floor(index / cols);
+      const col = index % cols;
+      const inRow = Math.min(cols, linkPieces.length - row * cols);
+      const rowSpan = inRow * size.width + (inRow - 1) * gapX;
+      const rowStart = (width - rowSpan) * 0.5 + size.width * 0.5;
+      const stagger = row % 2 === 0 ? -8 : 8;
+      const x = clamp(
+        rowStart + col * (size.width + gapX) + stagger,
+        size.width * 0.5 + 8,
+        width - size.width * 0.5 - 8,
+      );
+      const y = clamp(
+        linksTop + row * stepY + (col % 2 === 0 ? -4 : 4),
+        size.height * 0.5 + 8,
+        playHeight - size.height * 0.5 - 8,
+      );
+      const radius = Math.min(8, size.width * 0.25, size.height * 0.25);
 
-    physicsBodiesRef.current = bodies;
+      const body = world.addBody({
+        id: piece.id,
+        x,
+        y,
+        angle: (index % 2 === 0 ? 1 : -1) * (0.045 + (index % 4) * 0.012),
+        density: 0.001,
+        friction: 0.34,
+        restitution: 0.15,
+        shapes: [{
+          kind: 'box',
+          cx: 0,
+          cy: 0,
+          hx: Math.max(1, size.width * 0.5 - radius),
+          hy: Math.max(1, size.height * 0.5 - radius),
+          radius,
+        }],
+      });
+      body.vx = (col - (inRow - 1) * 0.5) * 45;
+      body.vy = -50 + row * 15;
+      body.w = (index % 2 === 0 ? -1 : 1) * 0.45;
+      bodiesById.set(piece.id, body);
+      dynamicBodies.push(body);
+    });
+
     bodiesByIdRef.current = bodiesById;
+    dynamicBodiesRef.current = dynamicBodies;
 
-    const pulseHaptic = (event: Matter.IEventCollision<Matter.Engine>) => {
-      const canVibrate = window.matchMedia('(pointer: coarse)').matches && 'vibrate' in navigator &&
+    world.onImpact = ({ speed, hitWall }) => {
+      const canVibrate = window.matchMedia('(pointer: coarse)').matches &&
+        'vibrate' in navigator &&
         (!navigator.userActivation || navigator.userActivation.hasBeenActive);
       if (!canVibrate) return;
-
-      const hasImpact = event.pairs.some((pair) => {
-        const bodyA = pair.bodyA.parent || pair.bodyA;
-        const bodyB = pair.bodyB.parent || pair.bodyB;
-        const hitsWall = bodyA.isStatic || bodyB.isStatic;
-        const hitsBlock = !bodyA.isStatic && !bodyB.isStatic;
-        if (!hitsWall && !hitsBlock) return false;
-
-        const relativeSpeed = Math.hypot(
-          bodyA.velocity.x - bodyB.velocity.x,
-          bodyA.velocity.y - bodyB.velocity.y,
-        );
-
-        return relativeSpeed > (hitsWall ? 1.15 : 1.75);
-      });
-
-      if (!hasImpact) return;
-
+      if (speed < (hitWall ? 160 : 220)) return;
       const now = performance.now();
       if (now - lastHapticAtRef.current < 85) return;
-
       lastHapticAtRef.current = now;
       navigator.vibrate(12);
     };
 
-    const limitVelocity = () => {
-      for (const body of bodies) {
-        if (body.speed > MAX_SPEED) {
-          const scale = MAX_SPEED / body.speed;
-          Matter.Body.setVelocity(body, {
-            x: body.velocity.x * scale,
-            y: body.velocity.y * scale,
-          });
-        }
-
-        if (Math.abs(body.angularVelocity) > MAX_ANGULAR_SPEED) {
-          Matter.Body.setAngularVelocity(body, Math.sign(body.angularVelocity) * MAX_ANGULAR_SPEED);
-        }
-      }
-    };
-
-    Matter.Events.on(engine, 'beforeUpdate', limitVelocity);
-    Matter.Events.on(engine, 'collisionStart', pulseHaptic);
-    Matter.Composite.add(engine.world, [...walls, ...bodies]);
-    Matter.Runner.run(runner, engine);
-
+    const syncedSleep = new Set<string>();
+    const revealed = new Set<string>();
+    let lastTime = performance.now();
     let frameId = 0;
-    const syncElements = () => {
+
+    const tick = (now: number) => {
+      const dt = (now - lastTime) / 1000;
+      lastTime = now;
+      world.step(dt);
+
       bodiesById.forEach((body, id) => {
-        const element = elementsRef.current.get(id);
-        if (!element) return;
+        if (body.sleeping && syncedSleep.has(id)) return;
+        const entry = measured.get(id);
+        if (!entry) return;
 
-        const offset = visualOffsetsById.get(id) ?? { x: 0, y: 0 };
-        const cos = Math.cos(body.angle);
-        const sin = Math.sin(body.angle);
-        const visualX = body.position.x + offset.x * cos - offset.y * sin;
-        const visualY = body.position.y + offset.x * sin + offset.y * cos;
-        const size = bodySizesById.get(id);
-        const renderedWidth = element.offsetWidth || size?.width || 0;
-        const renderedHeight = element.offsetHeight || size?.height || 0;
-
-        element.style.left = `${visualX - renderedWidth / 2}px`;
-        element.style.top = `${visualY - renderedHeight / 2}px`;
-        element.style.transform = `rotate(${body.angle}rad)`;
-        element.style.opacity = '1';
-
-        if (size) {
-          bodyMetrics.set(id, {
-            x: visualX,
-            y: visualY,
-            width: renderedWidth || size.width,
-            height: renderedHeight || size.height,
-            angle: body.angle,
-          });
+        const visualX = body.x + body.visualOffsetX * body.cos - body.visualOffsetY * body.sin;
+        const visualY = body.y + body.visualOffsetX * body.sin + body.visualOffsetY * body.cos;
+        const tx = visualX - entry.width * 0.5;
+        const ty = visualY - entry.height * 0.5;
+        entry.element.style.transform =
+          `translate3d(${tx.toFixed(2)}px, ${ty.toFixed(2)}px, 0) rotate(${body.angle.toFixed(4)}rad)`;
+        if (!revealed.has(id)) {
+          entry.element.style.opacity = '1';
+          revealed.add(id);
         }
+        if (body.sleeping) syncedSleep.add(id);
+        else syncedSleep.delete(id);
       });
 
-      frameId = window.requestAnimationFrame(syncElements);
+      frameId = window.requestAnimationFrame(tick);
     };
 
-    frameId = window.requestAnimationFrame(syncElements);
+    frameId = window.requestAnimationFrame(tick);
 
     return () => {
       window.cancelAnimationFrame(frameId);
-      Matter.Events.off(engine, 'beforeUpdate', limitVelocity);
-      Matter.Events.off(engine, 'collisionStart', pulseHaptic);
-      Matter.Runner.stop(runner);
-      Matter.Composite.clear(engine.world, false);
-      Matter.Engine.clear(engine);
-      if (engineRef.current === engine) {
-        engineRef.current = null;
-      }
-      clearDragState();
+      world.endGrab();
+      if (worldRef.current === world) worldRef.current = null;
+      draggingRef.current = false;
       bodiesByIdRef.current.clear();
-      physicsBodiesRef.current = [];
-      bodyMetrics.clear();
+      dynamicBodiesRef.current = [];
     };
   }, [pieces, sceneVersion]);
 
@@ -766,7 +585,6 @@ const GravityScene = ({ displayedSocialLinks }: { displayedSocialLinks: ReturnTy
       window.location.href = url;
       return;
     }
-
     window.open(url, '_blank', 'noopener,noreferrer');
   };
 
@@ -778,29 +596,18 @@ const GravityScene = ({ displayedSocialLinks }: { displayedSocialLinks: ReturnTy
       requestDeviceTilt();
     }
 
-    const id = findDraggableHit(event.clientX, event.clientY);
-    if (!id) return;
-
     const point = getScenePoint(event.clientX, event.clientY);
-    const body = bodiesByIdRef.current.get(id) ?? null;
-    if (point && body) {
-      dragStateRef.current = {
-        activeId: id,
-        body,
-        offsetX: body.position.x - point.x,
-        offsetY: body.position.y - point.y,
-        lastX: body.position.x,
-        lastY: body.position.y,
-        lastAt: performance.now(),
-        velocityX: 0,
-        velocityY: 0,
-      };
-      Matter.Sleeping.set(body, false);
-      Matter.Body.setAngularVelocity(body, body.angularVelocity * 0.4);
-      event.currentTarget.setPointerCapture?.(event.pointerId);
-    }
+    const world = worldRef.current;
+    if (!point || !world) return;
 
-    clickStateRef.current.activeId = id;
+    const hit = world.queryPoint(point.x, point.y, 6);
+    if (!hit) return;
+
+    world.startGrab(hit, point.x, point.y);
+    draggingRef.current = true;
+    event.currentTarget.setPointerCapture?.(event.pointerId);
+
+    clickStateRef.current.activeId = hit.id;
     clickStateRef.current.startX = event.clientX;
     clickStateRef.current.startY = event.clientY;
     clickStateRef.current.dragged = false;
@@ -808,39 +615,21 @@ const GravityScene = ({ displayedSocialLinks }: { displayedSocialLinks: ReturnTy
   };
 
   const handleScenePointerMoveCapture = (event: React.PointerEvent<HTMLElement>) => {
-    const dragState = dragStateRef.current;
-    if (!dragState.body) return;
-
+    if (!draggingRef.current) return;
     const point = getScenePoint(event.clientX, event.clientY);
-    if (!point) return;
+    const world = worldRef.current;
+    if (!point || !world) return;
 
-    const nextX = point.x + dragState.offsetX;
-    const nextY = point.y + dragState.offsetY;
-    const now = performance.now();
-    const dt = Math.max(16, now - dragState.lastAt);
-    const velocityX = clamp(((nextX - dragState.lastX) / dt) * 16.67, -MAX_SPEED, MAX_SPEED);
-    const velocityY = clamp(((nextY - dragState.lastY) / dt) * 16.67, -MAX_SPEED, MAX_SPEED);
     const clickState = clickStateRef.current;
-
     if (Math.hypot(event.clientX - clickState.startX, event.clientY - clickState.startY) > 7) {
       clickState.dragged = true;
     }
 
-    Matter.Body.setPosition(dragState.body, { x: nextX, y: nextY });
-    Matter.Body.setVelocity(dragState.body, { x: velocityX, y: velocityY });
-
-    dragState.lastX = nextX;
-    dragState.lastY = nextY;
-    dragState.lastAt = now;
-    dragState.velocityX = velocityX;
-    dragState.velocityY = velocityY;
-
+    world.moveGrab(point.x, point.y);
     event.preventDefault();
   };
 
-  const maybeOpenSceneLink = (
-    event: React.PointerEvent<HTMLElement> | React.MouseEvent<HTMLElement>,
-  ) => {
+  const maybeOpenSceneLink = (event: React.PointerEvent<HTMLElement> | React.MouseEvent<HTMLElement>) => {
     const state = clickStateRef.current;
     const moved = Math.hypot(event.clientX - state.startX, event.clientY - state.startY);
     const url = linkUrlById.get(state.activeId);
@@ -856,24 +645,22 @@ const GravityScene = ({ displayedSocialLinks }: { displayedSocialLinks: ReturnTy
   };
 
   const handleScenePointerUpCapture = (event: React.PointerEvent<HTMLElement>) => {
-    const dragState = dragStateRef.current;
-    if (dragState.body) {
-      Matter.Body.setVelocity(dragState.body, {
-        x: dragState.velocityX,
-        y: dragState.velocityY,
-      });
-      clearDragState();
+    if (draggingRef.current) {
+      worldRef.current?.endGrab();
+      draggingRef.current = false;
       event.currentTarget.releasePointerCapture?.(event.pointerId);
     }
-
     maybeOpenSceneLink(event);
   };
 
   const handleScenePointerCancelCapture = (event: React.PointerEvent<HTMLElement>) => {
-    clearDragState();
+    if (draggingRef.current) {
+      worldRef.current?.endGrab();
+      draggingRef.current = false;
+      event.currentTarget.releasePointerCapture?.(event.pointerId);
+    }
     clickStateRef.current.activeId = '';
     clickStateRef.current.dragged = false;
-    event.currentTarget.releasePointerCapture?.(event.pointerId);
   };
 
   const handleLinkClick = (id: string) => (event: React.MouseEvent<HTMLAnchorElement>) => {
@@ -898,7 +685,7 @@ const GravityScene = ({ displayedSocialLinks }: { displayedSocialLinks: ReturnTy
       className="gravity-scene fixed inset-0 h-[100dvh] max-h-[100dvh] w-full overflow-hidden overscroll-none bg-ctp-base text-ctp-text touch-none select-none"
     >
       <div aria-hidden="true" className="pointer-events-none absolute inset-0">
-        <div className="gravity-floor absolute inset-x-0 bottom-0 h-10 bg-ctp-crust/35">
+        <div ref={floorRef} className="gravity-floor absolute inset-x-0 bottom-0 h-10 bg-ctp-crust/35">
           <div className="absolute inset-x-0 bottom-full h-px bg-ctp-surface1/50" />
         </div>
       </div>
@@ -910,13 +697,13 @@ const GravityScene = ({ displayedSocialLinks }: { displayedSocialLinks: ReturnTy
         18 - bad coder
       </div>
 
-      {pieces.map((piece) => {
+      {pieces.map(piece => {
         if (piece.kind === 'name') {
           return (
             <div
               key={piece.id}
               ref={registerElement(piece.id)}
-              className="gravity-name pointer-events-none absolute left-0 top-0 z-10 cursor-grab whitespace-nowrap font-heading text-7xl font-black leading-none text-ctp-text opacity-0 active:cursor-grabbing sm:text-8xl md:text-9xl lg:text-[10rem]"
+              className="gravity-name pointer-events-none absolute left-0 top-0 z-10 cursor-grab whitespace-nowrap font-heading text-7xl font-black leading-none text-ctp-text opacity-0 will-change-transform active:cursor-grabbing sm:text-8xl md:text-9xl lg:text-[10rem]"
             >
               coah<span className="text-ctp-mauve">.</span>
             </div>
@@ -933,14 +720,12 @@ const GravityScene = ({ displayedSocialLinks }: { displayedSocialLinks: ReturnTy
             target={piece.url.startsWith('mailto:') ? undefined : '_blank'}
             rel={piece.url.startsWith('mailto:') ? undefined : 'noopener noreferrer'}
             onClick={handleLinkClick(piece.id)}
-            onDragStart={(event) => event.preventDefault()}
-            className="pointer-events-none group absolute left-0 top-0 z-10 grid h-14 w-14 cursor-grab place-items-center rounded-lg border bg-ctp-mantle text-left opacity-0 transition-colors hover:bg-ctp-surface0 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ctp-mauve active:cursor-grabbing sm:flex sm:h-auto sm:min-h-[4.5rem] sm:w-[21rem] sm:items-center sm:gap-3 sm:px-3 sm:py-3"
+            onDragStart={event => event.preventDefault()}
+            className="pointer-events-none group absolute left-0 top-0 z-10 grid h-14 w-14 cursor-grab place-items-center rounded-lg border bg-ctp-mantle text-left opacity-0 transition-colors will-change-transform hover:bg-ctp-surface0 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ctp-mauve active:cursor-grabbing sm:flex sm:h-auto sm:min-h-[4.5rem] sm:w-[21rem] sm:items-center sm:gap-3 sm:px-3 sm:py-3"
             aria-label={`${piece.name}: ${piece.handle}`}
             data-gravity-link-id={piece.id}
             draggable={false}
-            style={{
-              borderColor: piece.borderColor,
-            }}
+            style={{ borderColor: piece.borderColor }}
           >
             <span className="pointer-events-none grid h-9 w-9 flex-none place-items-center">
               <IconComponent className="h-5 w-5" style={{ color: piece.solid }} />
