@@ -63,22 +63,22 @@ export function preloadTurnstile(): Promise<TurnstileApi | null> {
   if (turnstileLoader) return turnstileLoader;
   turnstileLoader = new Promise(resolve => {
     let settled = false;
+    let scriptEl: HTMLScriptElement | null = null;
     const done = (api: TurnstileApi | null) => {
       if (settled) return;
       settled = true;
       window.clearTimeout(timer);
-      if (!api) turnstileLoader = null;
+      if (!api) {
+        turnstileLoader = null;
+        scriptEl?.remove();
+      }
       resolve(api);
     };
-    const timer = window.setTimeout(() => done(null), 5000);
+    const timer = window.setTimeout(() => done(null), 8000);
     const existing = document.querySelector<HTMLScriptElement>(`script[src="${turnstileSrc}"]`);
-    if (existing) {
-      const check = () => done(window.turnstile ?? null);
-      existing.addEventListener('load', check, { once: true });
-      existing.addEventListener('error', () => done(null), { once: true });
-      return;
-    }
+    if (existing) existing.remove();
     const script = document.createElement('script');
+    scriptEl = script;
     script.src = turnstileSrc;
     script.async = true;
     script.defer = true;
@@ -89,9 +89,7 @@ export function preloadTurnstile(): Promise<TurnstileApi | null> {
   return turnstileLoader;
 }
 
-async function getTurnstileToken(): Promise<string | null> {
-  const api = await preloadTurnstile();
-  if (!api) return null;
+async function renderTurnstileOnce(api: TurnstileApi): Promise<string | null> {
   const host = document.createElement('div');
   host.style.cssText = 'position:fixed;width:0;height:0;overflow:hidden;pointer-events:none;opacity:0';
   document.body.appendChild(host);
@@ -105,7 +103,7 @@ async function getTurnstileToken(): Promise<string | null> {
         window.clearTimeout(timer);
         resolve(token);
       };
-      const timer = window.setTimeout(() => done(null), 6000);
+      const timer = window.setTimeout(() => done(null), 12000);
       try {
         widgetId = api.render(host, {
           sitekey: turnstileSiteKey,
@@ -131,6 +129,14 @@ async function getTurnstileToken(): Promise<string | null> {
   }
 }
 
+async function getTurnstileToken(): Promise<string | null> {
+  const api = await preloadTurnstile();
+  if (!api) return null;
+  const first = await renderTurnstileOnce(api);
+  if (first) return first;
+  return renderTurnstileOnce(api);
+}
+
 function wsEndpoint(query = '') {
   const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
   return `${protocol}//${window.location.host}/api/blocks/play${query}`;
@@ -153,14 +159,17 @@ export class PlayClient {
   private closedByUser = false;
   private offline = false;
   private waitingVisible = false;
+  private reconnectAttempt = 0;
   private reconnectTimer: number | null = null;
+  private pingTimer: number | null = null;
   private resolveFinal!: (result: FinalResult) => void;
   private finalized: Promise<FinalResult>;
 
   private onVisible = () => {
     if (document.hidden || !this.waitingVisible) return;
     this.waitingVisible = false;
-    this.tryReconnect(0);
+    this.reconnectAttempt = 0;
+    this.tryReconnect();
   };
 
   constructor(ticket: string, resume: string, socket: WebSocket) {
@@ -171,6 +180,15 @@ export class PlayClient {
       this.resolveFinal = resolve;
     });
     document.addEventListener('visibilitychange', this.onVisible);
+    this.pingTimer = window.setInterval(() => {
+      if (this.socket?.readyState === WebSocket.OPEN && !this.finished && !this.offline && !this.closedByUser) {
+        try {
+          this.socket.send('{"t":"ping"}');
+        } catch {
+          return;
+        }
+      }
+    }, 25000);
     this.bind(socket);
   }
 
@@ -203,6 +221,10 @@ export class PlayClient {
     if (this.reconnectTimer !== null) {
       window.clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
+    }
+    if (this.pingTimer !== null) {
+      window.clearInterval(this.pingTimer);
+      this.pingTimer = null;
     }
   }
 
@@ -237,12 +259,15 @@ export class PlayClient {
       } catch {
         return;
       }
-      if (msg.t === 'l' && typeof msg.pos === 'number') {
+      if (msg.t === 'pong') {
+        return;
+      } else if (msg.t === 'l' && typeof msg.pos === 'number') {
         this.pruneAcked(msg.seq);
         this.deliverPosition(msg.pos);
       } else if (msg.t === 'p' && typeof msg.left === 'number') {
         this.pausesHandler?.(msg.left);
       } else if (msg.t === 'resumed' && Array.isArray(msg.positions)) {
+        this.reconnectAttempt = 0;
         this.pruneAcked(msg.seq);
         if (typeof msg.pausesLeft === 'number') this.pausesHandler?.(msg.pausesLeft);
         for (const pos of msg.positions) {
@@ -274,22 +299,23 @@ export class PlayClient {
       if (document.hidden) {
         this.waitingVisible = true;
       } else {
-        this.tryReconnect(0);
+        this.tryReconnect();
       }
     });
   }
 
-  private tryReconnect(attempt: number) {
+  private tryReconnect() {
     const delays = [400, 1400, 3000];
     if (this.closedByUser || this.finished || this.offline) return;
     if (document.hidden) {
       this.waitingVisible = true;
       return;
     }
-    if (attempt >= delays.length) {
+    if (this.reconnectAttempt >= delays.length) {
       this.fail();
       return;
     }
+    const delay = delays[this.reconnectAttempt++];
     this.reconnectTimer = window.setTimeout(() => {
       this.reconnectTimer = null;
       if (this.closedByUser || this.finished || this.offline) return;
@@ -303,30 +329,17 @@ export class PlayClient {
       try {
         next = new WebSocket(wsEndpoint(query));
       } catch {
-        this.tryReconnect(attempt + 1);
+        this.tryReconnect();
         return;
       }
-      let settled = false;
+      this.socket = next;
+      this.bind(next);
       const timer = window.setTimeout(() => {
-        if (settled) return;
-        settled = true;
-        next.close();
-        this.tryReconnect(attempt + 1);
-      }, 3500);
-      next.addEventListener('open', () => {
-        if (settled) return;
-        settled = true;
-        window.clearTimeout(timer);
-        this.socket = next;
-        this.bind(next);
-      });
-      next.addEventListener('close', () => {
-        if (settled) return;
-        settled = true;
-        window.clearTimeout(timer);
-        this.tryReconnect(attempt + 1);
-      });
-    }, delays[attempt]);
+        if (next.readyState === WebSocket.CONNECTING) next.close();
+      }, 4000);
+      next.addEventListener('open', () => window.clearTimeout(timer), { once: true });
+      next.addEventListener('close', () => window.clearTimeout(timer), { once: true });
+    }, delay);
   }
 
   private send(payload: Record<string, unknown>, track = true) {
@@ -442,8 +455,8 @@ export async function startRun(): Promise<Run> {
     const admitted = await request<{ pass: string }>('start', payload);
     if (!admitted.pass) return practiceRun();
     pass = admitted.pass;
-  } catch {
-    return practiceRun();
+  } catch (reason) {
+    return practiceRun(reason instanceof Error ? reason.message : undefined);
   }
 
   return new Promise(resolve => {
@@ -452,10 +465,10 @@ export async function startRun(): Promise<Run> {
     try {
       socket = new WebSocket(wsEndpoint('?pass=' + encodeURIComponent(pass)));
     } catch {
-      resolve(practiceRun());
+      resolve(practiceRun('Offline run. Couldn’t open live session.'));
       return;
     }
-    const fallback = () => {
+    const fallback = (reason?: string) => {
       if (settled) return;
       settled = true;
       window.clearTimeout(timer);
@@ -464,9 +477,9 @@ export async function startRun(): Promise<Run> {
       } catch {
         return;
       }
-      resolve(practiceRun());
+      resolve(practiceRun(reason));
     };
-    const timer = window.setTimeout(fallback, 4000);
+    const timer = window.setTimeout(() => fallback('Offline run. Live session timed out.'), 5000);
     socket.addEventListener('message', event => {
       if (settled || typeof event.data !== 'string') return;
       try {
@@ -489,8 +502,8 @@ export async function startRun(): Promise<Run> {
       }
       fallback();
     }, { once: true });
-    socket.addEventListener('error', fallback, { once: true });
-    socket.addEventListener('close', fallback, { once: true });
+    socket.addEventListener('error', () => fallback(), { once: true });
+    socket.addEventListener('close', () => fallback(), { once: true });
   });
 }
 

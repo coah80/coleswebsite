@@ -102,7 +102,9 @@ function Session({
             <div>level<strong>{game.level}</strong></div>
           </div>
           {status !== 'live' && (
-            <span className="block-offline">{status === 'reconnecting' ? 'reconnecting…' : 'offline'}</span>
+            <span className="block-offline" title={rejectReason}>
+              {status === 'reconnecting' ? 'reconnecting…' : 'offline'}
+            </span>
           )}
           <div className="block-hold">
             <span>hold</span>
