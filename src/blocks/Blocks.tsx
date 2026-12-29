@@ -5,10 +5,10 @@ import {
 import { Block, Board } from './Board';
 import { Panels, type Panel } from './Panels';
 import type { CardLink } from './BentCard';
-import { startRun, type Run } from './scores';
+import { startRun, type RecheckPayload, type Run } from './scores';
 import { useGame } from './useGame';
 import { useTouch } from './useTouch';
-import { shapes, type Input } from './game';
+import { moves, shapes, type Input } from './game';
 import { bendIntoPlay, type Origin } from './entrance';
 
 export interface BlocksProps {
@@ -81,6 +81,19 @@ function Session({
     exit();
   };
 
+  const getRecheck = useCallback((): RecheckPayload => {
+    game.goOffline();
+    return {
+      deck: run.deck,
+      positions: game.positions.slice(),
+      inputs: inputs.map(([at, action]) => [at, moves.indexOf(action)]),
+      duration: game.now,
+      ...(run.session?.startedAt !== undefined && run.session.proof
+        ? { startedAt: run.session.startedAt, proof: run.session.proof }
+        : {}),
+    };
+  }, [game, inputs, run]);
+
   return (
     <main className="blocks block-round" {...touch}>
       <button className="block-back" onClick={leave}><ArrowLeft /><span>links</span></button>
@@ -134,7 +147,9 @@ function Session({
         restart={start}
         best={best}
         session={status === 'offline' ? undefined : run.session}
-        rejectReason={rejectReason}
+        ticket={run.session?.ticket}
+        offline={status === 'offline'}
+        getRecheck={getRecheck}
         pausesLeft={pausesLeft}
         over={game.over}
         score={game.score}

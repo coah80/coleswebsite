@@ -139,6 +139,8 @@ a.block-card:focus-visible .bent-card > path { stroke-width: 3px; }
 .block-final strong { font-size: 40px; font-weight: 750; }
 .block-final span, .block-receipt, .block-ranking .mine { color: var(--ctp-mauve); }
 .block-error { color: var(--ctp-red); font: 15px/1.35 var(--font-body); }
+.block-turnstile { display: grid; justify-items: center; }
+.block-turnstile:empty { display: none; }
 .block-pauses-left { color: var(--ctp-peach); font: 500 14px/1.3 var(--font-data); }
 .block-claim {
   justify-self: start;

@@ -2,8 +2,8 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { ArrowLeft, Check, CircleHelp, Copy, KeyRound, Play, RotateCcw, Trophy } from 'lucide-react';
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog';
 import {
-  getDeviceKey, getScores, postScore, ScoreError,
-  type HighScore, type PlayClient, type Receipt,
+  getDeviceKey, getScores, getSubmitTurnstileToken, postScore, preloadTurnstile, ScoreError,
+  type HighScore, type PlayClient, type Receipt, type RecheckPayload,
 } from './scores';
 
 export type Panel = 'pause' | 'controls' | 'leaderboard' | 'result' | null;
@@ -156,12 +156,14 @@ interface PanelProps {
   score: number;
   best: number;
   session?: PlayClient;
-  rejectReason?: string;
+  ticket?: string;
+  offline: boolean;
+  getRecheck: () => RecheckPayload;
   pausesLeft?: number;
 }
 
 export function Panels({
-  panel, setPanel, restart, exit, loading, over, score, best, session, rejectReason, pausesLeft,
+  panel, setPanel, restart, exit, loading, over, score, best, session, ticket, offline, getRecheck, pausesLeft,
 }: PanelProps) {
   const [name, setName] = useState(savedName);
   const [key, setKey] = useState('');
@@ -172,23 +174,41 @@ export function Panels({
   const [error, setError] = useState('');
   const [returnTo, setReturnTo] = useState<Panel>(null);
   const keyInput = useRef<HTMLInputElement>(null);
+  const turnstileHost = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (showKey) keyInput.current?.focus();
   }, [showKey]);
 
+  useEffect(() => {
+    if (panel === 'result' && score > 0 && !receipt) {
+      void preloadTurnstile();
+    }
+  }, [panel, receipt, score]);
+
   const submit = async (event: FormEvent) => {
     event.preventDefault();
-    if (!session || saving || receipt) return;
+    if (score <= 0 || saving || receipt) return;
     setError('');
     setSaving(true);
     try {
-      const verified = await session.waitFinalized();
-      if (!verified.ok) {
-        setError(verified.error || 'This run could not be verified.');
+      let useLive = false;
+      if (session) {
+        const verified = await session.waitFinalized();
+        useLive = verified.ok;
+      }
+      const check = await getSubmitTurnstileToken(turnstileHost.current);
+      if (!check.ok) {
+        setError(check.error);
         return;
       }
-      const next = await postScore(session.ticket, name.trim(), showKey ? key.trim() : undefined);
+      const trimmedName = name.trim();
+      const trimmedKey = showKey ? key.trim() : undefined;
+      const next = await postScore(
+        useLive && session
+          ? { ticket: session.ticket, name: trimmedName, key: trimmedKey, turnstile: check.token }
+          : { ticket, name: trimmedName, key: trimmedKey, turnstile: check.token, recheck: getRecheck() },
+      );
       setReceipt(next);
       setTaken(false);
       setShowKey(false);
@@ -250,7 +270,7 @@ export function Panels({
                 </p>
                 <KeyReveal initialKey={receipt.key} />
               </>
-            ) : session && score > 0 ? (
+            ) : score > 0 && (
               <form onSubmit={submit}>
                 <label htmlFor="block-name">public leaderboard</label>
                 <input
@@ -273,6 +293,7 @@ export function Panels({
                     onChange={event => { setKey(event.target.value); setError(''); }}
                   />
                 )}
+                <div ref={turnstileHost} className="block-turnstile" />
                 {error && <p className="block-error" role="alert">{error}</p>}
                 {taken && !showKey && (
                   <button type="button" className="block-claim" onClick={() => { setShowKey(true); setError(''); }}>
@@ -283,13 +304,9 @@ export function Panels({
                   type="submit" className="primary"
                   disabled={saving || name.trim().length < 2 || (showKey && key.trim().length < 20)}
                 >
-                  {saving ? 'checking…' : 'post score'}
+                  {saving ? (offline ? 'rechecking…' : 'checking…') : (offline ? 'recheck & post' : 'post score')}
                 </button>
               </form>
-            ) : !session && (
-              rejectReason
-                ? <p className="block-error" role="alert">{rejectReason}</p>
-                : <p>Offline run. This score is saved on this device only.</p>
             )}
           </>
         )}

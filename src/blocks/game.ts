@@ -7,6 +7,7 @@ export type Square = { x: number; y: number };
 export type Tile = { kind: number; angle: number; id: number };
 export type Piece = { kind: number; angle: number; x: number; y: number };
 export type LockHandler = (placed: number, position: number, at: number) => void;
+export type PositionPicker = (kind: number, queue: readonly number[]) => number | null;
 
 const patterns = [
   ['..3', '012', '...'],
@@ -60,7 +61,13 @@ const emptyRow = (): (Tile | null)[] => Array(columns).fill(null);
 const offsets = [[0, 0], [-1, 0], [1, 0], [0, -1], [-1, -1], [1, -1], [0, 1], [-2, 0], [2, 0], [0, -2]];
 const lockTime = 480;
 const maxMovesPerPiece = 80;
-const longKind = 3;
+export const longKind = 3;
+
+export function minReinsertPosition(kind: number, queue: readonly number[]) {
+  if (kind === longKind) return 4;
+  const longIndex = queue.indexOf(longKind);
+  return longIndex >= 4 ? longIndex + 1 : 4;
+}
 
 type PendingOp = { type: 'lock'; kind: number } | { type: 'hold' };
 
@@ -68,6 +75,7 @@ export class Game {
   board = Array.from({ length: rows }, emptyRow);
   piece!: Piece;
   queue: number[] = [];
+  positions: number[] = [];
   held: number | null = null;
   canHold = true;
   score = 0;
@@ -76,20 +84,23 @@ export class Game {
   placed = 0;
   now = 0;
   over = false;
+  invalid = false;
   clear: { at: number; rows: number[]; points: number } | null = null;
   private confirmedQueue: number[];
   private pending: PendingOp[] = [];
   private stream: boolean;
   private onLock?: LockHandler;
+  private pickPosition?: PositionPicker;
   private fallAt = 0;
   private lockAt = Infinity;
   private resets = 0;
   private movesOnPiece = 0;
   private deepest = 0;
 
-  constructor(deck: number[], stream = false, onLock?: LockHandler) {
+  constructor(deck: number[], stream = false, onLock?: LockHandler, pickPosition?: PositionPicker) {
     this.stream = stream;
     this.onLock = onLock;
+    this.pickPosition = pickPosition;
     this.confirmedQueue = deck.slice(1);
     this.queue = this.confirmedQueue.slice();
     this.spawn(deck[0]);
@@ -111,6 +122,7 @@ export class Game {
     const op = this.pending.shift();
     if (!op || op.type !== 'lock') return false;
     if (position < 4 || position > this.confirmedQueue.length) return false;
+    this.positions.push(position);
     this.confirmedQueue.splice(position, 0, op.kind);
     this.confirmedQueue.shift();
     while (this.pending[0]?.type === 'hold') {
@@ -122,9 +134,15 @@ export class Game {
   }
 
   private nextPosition(kind: number) {
-    if (kind === longKind) return 4 + randomInt(this.confirmedQueue.length - 3);
-    const longIndex = this.confirmedQueue.indexOf(longKind);
-    const start = longIndex >= 4 ? longIndex + 1 : 4;
+    const start = minReinsertPosition(kind, this.confirmedQueue);
+    if (this.pickPosition) {
+      const picked = this.pickPosition(kind, this.confirmedQueue);
+      if (picked === null || !Number.isSafeInteger(picked) || picked < start || picked > this.confirmedQueue.length) {
+        this.invalid = true;
+        return start;
+      }
+      return picked;
+    }
     return start + randomInt(this.confirmedQueue.length - start + 1);
   }
 
@@ -135,6 +153,7 @@ export class Game {
       const op = this.pending.shift()!;
       if (op.type === 'lock') {
         const position = this.nextPosition(op.kind);
+        this.positions.push(position);
         this.confirmedQueue.splice(position, 0, op.kind);
       }
       this.confirmedQueue.shift();
@@ -233,6 +252,7 @@ export class Game {
       this.spawn(next);
     } else {
       const position = this.nextPosition(kind);
+      this.positions.push(position);
       this.confirmedQueue.splice(position, 0, kind);
       const next = this.confirmedQueue.shift()!;
       this.queue = this.confirmedQueue.slice();

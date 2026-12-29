@@ -89,10 +89,18 @@ export function preloadTurnstile(): Promise<TurnstileApi | null> {
   return turnstileLoader;
 }
 
-async function renderTurnstileOnce(api: TurnstileApi): Promise<string | null> {
-  const host = document.createElement('div');
-  host.style.cssText = 'position:fixed;width:0;height:0;overflow:hidden;pointer-events:none;opacity:0';
-  document.body.appendChild(host);
+async function renderTurnstileOnce(api: TurnstileApi, container?: HTMLElement | null): Promise<string | null> {
+  let ownHost: HTMLDivElement | null = null;
+  let host: HTMLElement;
+  if (container) {
+    container.replaceChildren();
+    host = container;
+  } else {
+    ownHost = document.createElement('div');
+    ownHost.style.cssText = 'position:fixed;right:12px;bottom:12px;z-index:60';
+    document.body.appendChild(ownHost);
+    host = ownHost;
+  }
   let widgetId: string | null = null;
   try {
     return await new Promise<string | null>(resolve => {
@@ -103,11 +111,12 @@ async function renderTurnstileOnce(api: TurnstileApi): Promise<string | null> {
         window.clearTimeout(timer);
         resolve(token);
       };
-      const timer = window.setTimeout(() => done(null), 12000);
+      const timer = window.setTimeout(() => done(null), 15000);
       try {
         widgetId = api.render(host, {
           sitekey: turnstileSiteKey,
-          action: 'blocks-play',
+          action: 'blocks-score',
+          theme: 'dark',
           callback: (token: string) => done(token),
           'error-callback': () => done(null),
           'expired-callback': () => done(null),
@@ -125,16 +134,22 @@ async function renderTurnstileOnce(api: TurnstileApi): Promise<string | null> {
         widgetId = null;
       }
     }
-    host.remove();
+    if (ownHost) ownHost.remove();
+    else container?.replaceChildren();
   }
 }
 
-async function getTurnstileToken(): Promise<string | null> {
+export async function getSubmitTurnstileToken(
+  container?: HTMLElement | null,
+): Promise<{ ok: true; token?: string } | { ok: false; error: string }> {
+  if (!needsTurnstile()) return { ok: true };
   const api = await preloadTurnstile();
-  if (!api) return null;
-  const first = await renderTurnstileOnce(api);
-  if (first) return first;
-  return renderTurnstileOnce(api);
+  if (!api) return { ok: false, error: 'Browser check didn’t load. Tap to try again.' };
+  const first = await renderTurnstileOnce(api, container);
+  if (first) return { ok: true, token: first };
+  const second = await renderTurnstileOnce(api, container);
+  if (second) return { ok: true, token: second };
+  return { ok: false, error: 'Browser check timed out. Tap to try again.' };
 }
 
 function wsEndpoint(query = '') {
@@ -144,6 +159,8 @@ function wsEndpoint(query = '') {
 
 export class PlayClient {
   readonly ticket: string;
+  readonly startedAt?: number;
+  readonly proof?: string;
   private readonly resume: string;
   private socket: WebSocket | null;
   private seq = 0;
@@ -172,9 +189,11 @@ export class PlayClient {
     this.tryReconnect();
   };
 
-  constructor(ticket: string, resume: string, socket: WebSocket) {
+  constructor(ticket: string, resume: string, socket: WebSocket, startedAt?: number, proof?: string) {
     this.ticket = ticket;
     this.resume = resume;
+    this.startedAt = startedAt;
+    this.proof = proof;
     this.socket = socket;
     this.finalized = new Promise(resolve => {
       this.resolveFinal = resolve;
@@ -403,7 +422,7 @@ export class PlayClient {
     return new Promise<FinalResult>(resolve => {
       const timer = window.setTimeout(() => {
         resolve({ ok: false, error: 'Couldn’t verify this run in time. Try again.' });
-      }, 6000);
+      }, 2500);
       this.finalized.then(result => {
         window.clearTimeout(timer);
         resolve(result);
@@ -416,6 +435,23 @@ export interface Run {
   deck: number[];
   session?: PlayClient;
   offlineReason?: string;
+}
+
+export interface RecheckPayload {
+  deck: number[];
+  positions: number[];
+  inputs: [number, number][];
+  duration: number;
+  startedAt?: number;
+  proof?: string;
+}
+
+export interface ScoreSubmission {
+  ticket?: string;
+  name: string;
+  key?: string;
+  turnstile?: string;
+  recheck?: RecheckPayload;
 }
 
 async function request<T>(path: string, data?: object): Promise<T> {
@@ -444,28 +480,13 @@ function practiceRun(offlineReason?: string): Run {
 }
 
 export async function startRun(): Promise<Run> {
-  let pass = '';
-  try {
-    let payload: Record<string, unknown> = {};
-    if (needsTurnstile()) {
-      const token = await getTurnstileToken();
-      if (!token) return practiceRun('Offline run. Browser check didn’t load.');
-      payload = { turnstile: token };
-    }
-    const admitted = await request<{ pass: string }>('start', payload);
-    if (!admitted.pass) return practiceRun();
-    pass = admitted.pass;
-  } catch (reason) {
-    return practiceRun(reason instanceof Error ? reason.message : undefined);
-  }
-
   return new Promise(resolve => {
     let settled = false;
     let socket: WebSocket;
     try {
-      socket = new WebSocket(wsEndpoint('?pass=' + encodeURIComponent(pass)));
+      socket = new WebSocket(wsEndpoint());
     } catch {
-      resolve(practiceRun('Offline run. Couldn’t open live session.'));
+      resolve(practiceRun('Offline run. Will recheck when you post.'));
       return;
     }
     const fallback = (reason?: string) => {
@@ -479,7 +500,7 @@ export async function startRun(): Promise<Run> {
       }
       resolve(practiceRun(reason));
     };
-    const timer = window.setTimeout(() => fallback('Offline run. Live session timed out.'), 5000);
+    const timer = window.setTimeout(() => fallback('Offline run. Will recheck when you post.'), 6000);
     socket.addEventListener('message', event => {
       if (settled || typeof event.data !== 'string') return;
       try {
@@ -493,7 +514,9 @@ export async function startRun(): Promise<Run> {
         ) {
           settled = true;
           window.clearTimeout(timer);
-          resolve({ deck: msg.deck, session: new PlayClient(msg.ticket, msg.resume, socket) });
+          const startedAt = typeof msg.startedAt === 'number' ? msg.startedAt : undefined;
+          const proof = typeof msg.proof === 'string' ? msg.proof : undefined;
+          resolve({ deck: msg.deck, session: new PlayClient(msg.ticket, msg.resume, socket, startedAt, proof) });
           return;
         }
       } catch {
@@ -509,7 +532,6 @@ export async function startRun(): Promise<Run> {
 
 export const getScores = () => request<ScoresResponse>('scores');
 
-export const postScore = (ticket: string, name: string, key?: string) =>
-  request<Receipt>('scores', key ? { ticket, name, key } : { ticket, name });
+export const postScore = (submission: ScoreSubmission) => request<Receipt>('scores', submission);
 
 export const getDeviceKey = () => request<{ key: string; name: string }>('key', {});
