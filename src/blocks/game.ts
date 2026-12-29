@@ -60,6 +60,7 @@ const emptyRow = (): (Tile | null)[] => Array(columns).fill(null);
 const offsets = [[0, 0], [-1, 0], [1, 0], [0, -1], [-1, -1], [1, -1], [0, 1], [-2, 0], [2, 0], [0, -2]];
 const lockTime = 480;
 const maxMovesPerPiece = 80;
+const longKind = 3;
 
 type PendingOp = { type: 'lock'; kind: number } | { type: 'hold' };
 
@@ -120,13 +121,20 @@ export class Game {
     return true;
   }
 
+  private nextPosition(kind: number) {
+    if (kind === longKind) return 4 + randomInt(this.confirmedQueue.length - 3);
+    const longIndex = this.confirmedQueue.indexOf(longKind);
+    const start = longIndex >= 4 ? longIndex + 1 : 4;
+    return start + randomInt(this.confirmedQueue.length - start + 1);
+  }
+
   goOffline() {
     if (!this.stream) return;
     this.stream = false;
     while (this.pending.length) {
       const op = this.pending.shift()!;
       if (op.type === 'lock') {
-        const position = 4 + randomInt(this.confirmedQueue.length - 3);
+        const position = this.nextPosition(op.kind);
         this.confirmedQueue.splice(position, 0, op.kind);
       }
       this.confirmedQueue.shift();
@@ -224,7 +232,7 @@ export class Game {
       this.queue = this.confirmedQueue.slice(this.pending.length);
       this.spawn(next);
     } else {
-      const position = 4 + randomInt(this.confirmedQueue.length - 3);
+      const position = this.nextPosition(kind);
       this.confirmedQueue.splice(position, 0, kind);
       const next = this.confirmedQueue.shift()!;
       this.queue = this.confirmedQueue.slice();
