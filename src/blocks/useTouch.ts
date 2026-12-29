@@ -41,7 +41,7 @@ export function useTouch({ game, move, press, release }: ReturnType<typeof useGa
   };
 
   const start = (event: PointerEvent<HTMLElement>) => {
-    if (event.pointerType === 'mouse' || !isPlay(event)) return;
+    if (!event.isTrusted || event.pointerType === 'mouse' || !isPlay(event)) return;
     const target = event.target as HTMLElement;
     const { clientX: x, clientY: y, pointerId } = event;
     const cell = event.currentTarget.querySelector('.block-board')!.clientWidth / columns;
@@ -54,6 +54,7 @@ export function useTouch({ game, move, press, release }: ReturnType<typeof useGa
   };
 
   const slide = (event: PointerEvent<HTMLElement>) => {
+    if (!event.isTrusted) return;
     const touch = touches.current.get(event.pointerId);
     if (!touch) return;
     const { clientX: x, clientY: y } = event;
@@ -93,6 +94,7 @@ export function useTouch({ game, move, press, release }: ReturnType<typeof useGa
   };
 
   const end = (event: PointerEvent<HTMLElement>) => {
+    if (!event.isTrusted) return;
     const touch = forget(event.pointerId);
     if (!touch) return;
     const { card, target, axis } = touch;

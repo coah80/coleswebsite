@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { ArrowDown, ArrowLeft, ArrowLeftRight, ArrowUp, CircleHelp, MoveHorizontal, Pause, Pointer, Trophy } from 'lucide-react';
+import {
+  ArrowDown, ArrowLeft, ArrowLeftRight, ArrowUp, CircleHelp, MoveHorizontal, Pause, Pointer, Trophy,
+} from 'lucide-react';
 import { Block, Board } from './Board';
 import { Panels, type Panel } from './Panels';
 import type { CardLink } from './BentCard';
@@ -41,15 +43,19 @@ function Hints({ inputs }: { inputs: Input[] }) {
   );
 }
 
-function Session({ run, links, origins, exit, start, loading }: BlocksProps & { start: () => void; loading: boolean }) {
+function Session({
+  run, links, origins, exit, start, loading,
+}: BlocksProps & { start: () => void; loading: boolean }) {
   const stage = useRef<HTMLDivElement>(null);
   const [panel, setPanel] = useState<Panel>(null);
   const [best] = useState(savedBest);
   const pause = useCallback(() => setPanel(current => current ?? 'pause'), []);
-  const controls = useGame(run.seed, !panel, pause);
-  const { game, inputs, move } = controls;
+  const controls = useGame(run, !panel, pause);
+  const { game, inputs, move, status, rejectReason, pausesLeft } = controls;
   const touch = useTouch(controls);
   const openLink = useCallback(() => { if (!game.over) pause(); }, [game, pause]);
+  const hidden = Boolean(panel) && !game.over;
+
   useEffect(() => {
     if (!game.over) return;
     setPanel('result');
@@ -62,17 +68,32 @@ function Session({ run, links, origins, exit, start, loading }: BlocksProps & { 
     }
   }, [best, game.over, game.score]);
 
+  useEffect(() => {
+    const close = () => run.session?.close();
+    window.addEventListener('pagehide', close);
+    return () => window.removeEventListener('pagehide', close);
+  }, [run.session]);
+
   useLayoutEffect(() => bendIntoPlay(stage.current!, origins), [origins]);
+
+  const leave = () => {
+    run.session?.close();
+    exit();
+  };
 
   return (
     <main className="blocks block-round" {...touch}>
-      <button className="block-back" onClick={exit}><ArrowLeft /><span>links</span></button>
+      <button className="block-back" onClick={leave}><ArrowLeft /><span>links</span></button>
       <div className="block-actions">
-        <button aria-label="Leaderboard" title="Leaderboard" onClick={() => setPanel('leaderboard')}><Trophy /></button>
-        <button aria-label="Controls" title="Controls" onClick={() => setPanel('controls')}><CircleHelp /></button>
+        <button aria-label="Leaderboard" title="Leaderboard" onClick={() => setPanel('leaderboard')}>
+          <Trophy />
+        </button>
+        <button aria-label="Controls" title="Controls" onClick={() => setPanel('controls')}>
+          <CircleHelp />
+        </button>
         {!game.over && <button aria-label="Pause" title="Pause" onClick={pause}><Pause /></button>}
       </div>
-      <div ref={stage} className="block-layout">
+      <div ref={stage} className={hidden ? 'block-layout block-hidden' : 'block-layout'}>
         <aside className="block-stats">
           <div className="block-numbers">
             <div className="block-score">score<strong>{game.score.toLocaleString()}</strong></div>
@@ -80,11 +101,13 @@ function Session({ run, links, origins, exit, start, loading }: BlocksProps & { 
             <div>lines<strong>{game.lines}</strong></div>
             <div>level<strong>{game.level}</strong></div>
           </div>
-          {!run.ticket && <span className="block-offline">offline</span>}
+          {status !== 'live' && (
+            <span className="block-offline">{status === 'reconnecting' ? 'reconnecting…' : 'offline'}</span>
+          )}
           <div className="block-hold">
             <span>hold</span>
             {game.held === null
-              ? <button aria-label="Hold piece" onClick={() => move('hold')}>
+              ? <button aria-label="Hold piece" onClick={event => { if (event.isTrusted) move('hold'); }}>
                   <span>C</span><ArrowLeftRight />
                 </button>
               : <Block kind={game.held} link={links[game.held]} pause={openLink} state="held" />}
@@ -101,23 +124,44 @@ function Session({ run, links, origins, exit, start, loading }: BlocksProps & { 
       {game.over
         ? <button className="block-result" onClick={() => setPanel('result')}>game over · score</button>
         : best === 0 && <Hints inputs={inputs} />}
-      <Panels {...{ panel, setPanel, loading, exit, best, inputs }} restart={start}
-        ticket={run.ticket} duration={game.now} over={game.over} score={game.score} />
+      <Panels
+        panel={panel}
+        setPanel={setPanel}
+        loading={loading}
+        exit={leave}
+        restart={start}
+        best={best}
+        session={status === 'offline' ? undefined : run.session}
+        rejectReason={rejectReason}
+        pausesLeft={pausesLeft}
+        over={game.over}
+        score={game.score}
+      />
     </main>
   );
 }
 
 export default function Blocks({ links, origins, exit, run }: BlocksProps) {
   const [current, setCurrent] = useState(run);
+  const [runId, setRunId] = useState(0);
   const [loading, setLoading] = useState(false);
   const cards = shapes.map((_, index) => links[index % links.length]);
   const restart = async () => {
     setLoading(true);
+    current.session?.close();
     setCurrent(await startRun());
+    setRunId(id => id + 1);
     setLoading(false);
   };
   return (
-    <Session key={current.ticket ?? current.seed} links={cards} origins={current === run ? origins : []}
-      run={current} exit={exit} start={restart} loading={loading} />
+    <Session
+      key={current.session?.ticket ?? `offline-${runId}`}
+      links={cards}
+      origins={current === run ? origins : []}
+      run={current}
+      exit={exit}
+      start={restart}
+      loading={loading}
+    />
   );
 }

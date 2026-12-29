@@ -6,6 +6,7 @@ export type Input = [number, Move];
 export type Square = { x: number; y: number };
 export type Tile = { kind: number; angle: number; id: number };
 export type Piece = { kind: number; angle: number; x: number; y: number };
+export type LockHandler = (placed: number, position: number, at: number) => void;
 
 const patterns = [
   ['..3', '012', '...'],
@@ -35,9 +36,32 @@ export const shapes = [...layouts, layouts[1], layouts[2]];
 
 export const blocks = (piece: Piece) => shapes[piece.kind][piece.angle];
 
+export function randomInt(limit: number) {
+  const max = 0x100000000 - (0x100000000 % limit);
+  const buffer = new Uint32Array(1);
+  let value = max;
+  while (value >= max) {
+    crypto.getRandomValues(buffer);
+    value = buffer[0];
+  }
+  return value % limit;
+}
+
+export function shuffleDeck() {
+  const deck = shapes.map((_, index) => index);
+  for (let i = deck.length - 1; i > 0; i--) {
+    const j = randomInt(i + 1);
+    [deck[i], deck[j]] = [deck[j], deck[i]];
+  }
+  return deck;
+}
+
 const emptyRow = (): (Tile | null)[] => Array(columns).fill(null);
 const offsets = [[0, 0], [-1, 0], [1, 0], [0, -1], [-1, -1], [1, -1], [0, 1], [-2, 0], [2, 0], [0, -2]];
 const lockTime = 480;
+const maxMovesPerPiece = 80;
+
+type PendingOp = { type: 'lock'; kind: number } | { type: 'hold' };
 
 export class Game {
   board = Array.from({ length: rows }, emptyRow);
@@ -52,33 +76,62 @@ export class Game {
   now = 0;
   over = false;
   clear: { at: number; rows: number[]; points: number } | null = null;
-  private randomState: number;
+  private confirmedQueue: number[];
+  private pending: PendingOp[] = [];
+  private stream: boolean;
+  private onLock?: LockHandler;
   private fallAt = 0;
   private lockAt = Infinity;
   private resets = 0;
+  private movesOnPiece = 0;
   private deepest = 0;
 
-  constructor(seed: number) {
-    this.randomState = seed;
-    this.queue = shapes.map((_, index) => index);
-    for (let i = this.queue.length - 1; i > 0; i--) {
-      const j = this.random(i + 1);
-      [this.queue[i], this.queue[j]] = [this.queue[j], this.queue[i]];
-    }
-    this.spawn(this.queue.shift()!);
+  constructor(deck: number[], stream = false, onLock?: LockHandler) {
+    this.stream = stream;
+    this.onLock = onLock;
+    this.confirmedQueue = deck.slice(1);
+    this.queue = this.confirmedQueue.slice();
+    this.spawn(deck[0]);
   }
 
   get level() {
-    return 1 + Math.floor(this.lines / 8);
+    return Math.min(15, 1 + Math.floor(this.lines / 8));
+  }
+
+  get waiting() {
+    return this.stream && this.pending.length >= 4;
   }
 
   private get interval() {
     return Math.max(55, Math.round(880 * 0.82 ** (this.level - 1)));
   }
 
-  private random(length: number) {
-    this.randomState = (Math.imul(this.randomState, 1664525) + 1013904223) >>> 0;
-    return Math.floor(this.randomState / 4294967296 * length);
+  applyPosition(position: number) {
+    const op = this.pending.shift();
+    if (!op || op.type !== 'lock') return false;
+    if (position < 4 || position > this.confirmedQueue.length) return false;
+    this.confirmedQueue.splice(position, 0, op.kind);
+    this.confirmedQueue.shift();
+    while (this.pending[0]?.type === 'hold') {
+      this.pending.shift();
+      this.confirmedQueue.shift();
+    }
+    this.queue = this.confirmedQueue.slice(this.pending.length);
+    return true;
+  }
+
+  goOffline() {
+    if (!this.stream) return;
+    this.stream = false;
+    while (this.pending.length) {
+      const op = this.pending.shift()!;
+      if (op.type === 'lock') {
+        const position = 4 + randomInt(this.confirmedQueue.length - 3);
+        this.confirmedQueue.splice(position, 0, op.kind);
+      }
+      this.confirmedQueue.shift();
+    }
+    this.queue = this.confirmedQueue.slice();
   }
 
   private spawn(kind: number) {
@@ -87,6 +140,7 @@ export class Game {
     const y = -Math.min(...shapes[kind][0].map(cell => cell.y));
     this.piece = { x, y, kind, angle: 0 };
     this.resets = 0;
+    this.movesOnPiece = 0;
     this.deepest = y;
     this.fallAt = this.now + this.interval;
     this.lockAt = Infinity;
@@ -118,8 +172,10 @@ export class Game {
   }
 
   private shift(next: Piece) {
-    if (!this.fits(next)) return false;
+    if (this.movesOnPiece >= maxMovesPerPiece || !this.fits(next)) return false;
+    if (next.y < this.piece.y && this.resets >= 12) return false;
     this.piece = next;
+    this.movesOnPiece++;
     if (this.lockAt !== Infinity && this.resets < 12) {
       this.resets++;
       this.lockAt = Infinity;
@@ -147,9 +203,9 @@ export class Game {
     const full: number[] = [];
     const kinds = new Set<number>();
     this.board = this.board.filter((row, index) => {
-      if (row.some(tile => !tile)) return true;
+      if (row.some(cell => !cell)) return true;
       full.push(index);
-      row.forEach(tile => kinds.add(tile!.kind));
+      row.forEach(cell => kinds.add(cell!.kind));
       return false;
     });
     this.streak = full.length ? this.streak + 1 : 0;
@@ -162,14 +218,25 @@ export class Game {
       this.board.unshift(...full.map(emptyRow));
     }
     this.canHold = true;
-    const position = 4 + this.random(this.queue.length - 3);
-    this.queue.splice(position, 0, kind);
-    this.spawn(this.queue.shift()!);
+    if (this.stream) {
+      const next = this.queue[0];
+      this.pending.push({ type: 'lock', kind });
+      this.queue = this.confirmedQueue.slice(this.pending.length);
+      this.spawn(next);
+    } else {
+      const position = 4 + randomInt(this.confirmedQueue.length - 3);
+      this.confirmedQueue.splice(position, 0, kind);
+      const next = this.confirmedQueue.shift()!;
+      this.queue = this.confirmedQueue.slice();
+      this.spawn(next);
+      this.onLock?.(this.placed, position, this.now);
+    }
   }
 
   advance(time: number) {
     if (this.over || time < this.now) return;
     while (!this.over && Math.min(this.lockAt, this.fallAt) <= time) {
+      if (this.lockAt <= this.fallAt && this.waiting) return;
       this.now = Math.min(this.lockAt, this.fallAt);
       if (this.lockAt <= this.fallAt) this.lock();
       else if (this.fits(this.piece, 1)) this.descend(this.piece.y + 1, 0);
@@ -192,16 +259,31 @@ export class Game {
         return offsets.some(([dx, dy]) => this.shift({ ...p, x: p.x + dx, y: p.y + dy, angle }));
       }
       case 'down':
-        if (!this.fits(p, 1)) return false;
+        if (this.movesOnPiece >= maxMovesPerPiece || !this.fits(p, 1)) return false;
+        this.movesOnPiece++;
         this.descend(p.y + 1, 1);
         return true;
       case 'drop':
+        if (this.waiting) return false;
         this.descend(this.landingY(), 2);
         this.lock();
         return true;
       case 'hold': {
         if (!this.canHold) return false;
-        const next = this.held ?? this.queue.shift()!;
+        if (this.held === null && this.waiting) return false;
+        let next: number;
+        if (this.held !== null) {
+          next = this.held;
+        } else {
+          next = this.queue[0];
+          if (this.stream && this.pending.length > 0) {
+            this.pending.push({ type: 'hold' });
+            this.queue = this.confirmedQueue.slice(this.pending.length);
+          } else {
+            this.confirmedQueue.shift();
+            this.queue = this.confirmedQueue.slice();
+          }
+        }
         this.held = p.kind;
         this.canHold = false;
         this.spawn(next);

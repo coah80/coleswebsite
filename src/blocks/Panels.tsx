@@ -1,10 +1,20 @@
-import { useEffect, useState, type FormEvent } from 'react';
-import { ArrowLeft, CircleHelp, Play, RotateCcw, Trophy } from 'lucide-react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { ArrowLeft, Check, CircleHelp, Copy, KeyRound, Play, RotateCcw, Trophy } from 'lucide-react';
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog';
-import { getScores, postScore, type HighScore, type Receipt } from './scores';
-import type { Input } from './game';
+import {
+  getDeviceKey, getScores, postScore, ScoreError,
+  type HighScore, type PlayClient, type Receipt,
+} from './scores';
 
 export type Panel = 'pause' | 'controls' | 'leaderboard' | 'result' | null;
+
+const savedName = () => {
+  try {
+    return localStorage.getItem('blocks-name') ?? '';
+  } catch {
+    return '';
+  }
+};
 
 const shortcuts = [
   ['move', '←', '→'], ['rotate', '↑', 'X'], ['rotate left', 'Z'], ['flip', 'A'],
@@ -34,14 +44,78 @@ function Controls() {
   );
 }
 
+function KeyReveal({ initialKey }: { initialKey?: string }) {
+  const [deviceKey, setDeviceKey] = useState(initialKey);
+  const [open, setOpen] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    if (initialKey) setDeviceKey(initialKey);
+  }, [initialKey]);
+
+  const reveal = async () => {
+    if (deviceKey) {
+      setOpen(true);
+      return;
+    }
+    setLoading(true);
+    setError('');
+    try {
+      const data = await getDeviceKey();
+      setDeviceKey(data.key);
+      setOpen(true);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Couldn’t load key.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const copy = () => {
+    if (!deviceKey) return;
+    navigator.clipboard?.writeText(deviceKey).then(() => {
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1800);
+    }).catch(() => undefined);
+  };
+
+  if (!open) {
+    return (
+      <div className="block-key-box">
+        <button type="button" className="block-key-toggle" onClick={reveal} disabled={loading}>
+          <KeyRound />{loading ? 'loading key…' : 'device key'}
+        </button>
+        {error && <p className="block-error" role="alert">{error}</p>}
+      </div>
+    );
+  }
+
+  return (
+    <div className="block-key-box">
+      <div className="block-key-row">
+        <code>{deviceKey}</code>
+        <button type="button" onClick={copy}>
+          {copied ? <Check /> : <Copy />}{copied ? 'copied' : 'copy'}
+        </button>
+      </div>
+    </div>
+  );
+}
+
 export function Leaderboard({ receipt }: { receipt?: Receipt }) {
   const [scores, setScores] = useState<HighScore[] | undefined>(receipt?.scores);
+  const [mine, setMine] = useState<string[]>(receipt?.mine ?? (receipt ? [receipt.name] : []));
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
+
   useEffect(() => {
     let active = true;
     getScores().then(data => {
-      if (active) setScores(data.scores);
+      if (!active) return;
+      setScores(data.scores);
+      setMine(data.mine);
     }).catch(() => { if (active) setFailed(true); });
     return () => { active = false; };
   }, [attempt]);
@@ -55,14 +129,20 @@ export function Leaderboard({ receipt }: { receipt?: Receipt }) {
   if (!scores) return <p role="status">loading scores…</p>;
   if (!scores.length) return <p>no scores yet</p>;
 
+  const owned = new Set(mine);
+  if (receipt?.name) owned.add(receipt.name);
+
   return (
-    <ol className="block-ranking">
-      {scores.map(({ name, score }, index) => (
-        <li key={name} className={receipt?.name === name ? 'mine' : undefined}>
-          <span>{index + 1}</span><bdi>{name}</bdi><strong>{score.toLocaleString()}</strong>
-        </li>
-      ))}
-    </ol>
+    <>
+      <ol className="block-ranking">
+        {scores.map(({ name, score }, index) => (
+          <li key={name} className={owned.has(name) ? 'mine' : undefined}>
+            <span>{index + 1}</span><bdi>{name}</bdi><strong>{score.toLocaleString()}</strong>
+          </li>
+        ))}
+      </ol>
+      {owned.size > 0 && <KeyReveal initialKey={receipt?.key} />}
+    </>
   );
 }
 
@@ -75,31 +155,56 @@ interface PanelProps {
   over: boolean;
   score: number;
   best: number;
-  ticket?: string;
-  duration: number;
-  inputs: Input[];
+  session?: PlayClient;
+  rejectReason?: string;
+  pausesLeft?: number;
 }
 
-export function Panels({ panel, setPanel, restart, exit, loading, over, score, best, ticket, duration, inputs }: PanelProps) {
-  const [name, setName] = useState('');
+export function Panels({
+  panel, setPanel, restart, exit, loading, over, score, best, session, rejectReason, pausesLeft,
+}: PanelProps) {
+  const [name, setName] = useState(savedName);
+  const [key, setKey] = useState('');
+  const [taken, setTaken] = useState(false);
+  const [showKey, setShowKey] = useState(false);
   const [saving, setSaving] = useState(false);
   const [receipt, setReceipt] = useState<Receipt>();
   const [error, setError] = useState('');
   const [returnTo, setReturnTo] = useState<Panel>(null);
+  const keyInput = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (showKey) keyInput.current?.focus();
+  }, [showKey]);
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
-    if (!ticket || saving || receipt) return;
+    if (!session || saving || receipt) return;
     setError('');
     setSaving(true);
     try {
-      setReceipt(await postScore(ticket, name.trim(), duration, inputs));
+      const verified = await session.waitFinalized();
+      if (!verified.ok) {
+        setError(verified.error || 'This run could not be verified.');
+        return;
+      }
+      const next = await postScore(session.ticket, name.trim(), showKey ? key.trim() : undefined);
+      setReceipt(next);
+      setTaken(false);
+      setShowKey(false);
+      try {
+        localStorage.setItem('blocks-name', next.name);
+      } catch {
+        return;
+      }
     } catch (reason) {
+      if (reason instanceof ScoreError && reason.taken) setTaken(true);
       setError(reason instanceof Error ? reason.message : 'Couldn’t post this score.');
     } finally {
       setSaving(false);
     }
   };
+
   const open = (next: Panel) => {
     setReturnTo(panel);
     setPanel(next);
@@ -124,6 +229,11 @@ export function Panels({ panel, setPanel, restart, exit, loading, over, score, b
           (root.querySelector<HTMLElement>('[data-first]') ?? root).focus();
         }}>
         <DialogTitle tabIndex={-1} data-first={panel === 'pause' ? undefined : true}>{title}</DialogTitle>
+        {panel === 'pause' && pausesLeft !== undefined && pausesLeft <= 3 && (
+          <p className="block-pauses-left">
+            {pausesLeft === 0 ? 'last ranked pause' : pausesLeft === 1 ? '1 ranked pause left' : `${pausesLeft} ranked pauses left`}
+          </p>
+        )}
         {panel === 'controls' && <Controls />}
         {panel === 'leaderboard' && <Leaderboard receipt={receipt} />}
         {panel === 'result' && (
@@ -133,23 +243,54 @@ export function Panels({ panel, setPanel, restart, exit, loading, over, score, b
               {score > best && <span>new best</span>}
             </div>
             {receipt ? (
-              <p role="status" className="block-receipt">
-                #{receipt.rank} · <bdi>{receipt.name}</bdi> · {receipt.best.toLocaleString()}
-                {!receipt.improved && <span> previous best</span>}
-              </p>
-            ) : ticket && score > 0 ? (
+              <>
+                <p role="status" className="block-receipt">
+                  #{receipt.rank} · <bdi>{receipt.name}</bdi> · {receipt.best.toLocaleString()}
+                  {!receipt.improved && <span> previous best</span>}
+                </p>
+                <KeyReveal initialKey={receipt.key} />
+              </>
+            ) : session && score > 0 ? (
               <form onSubmit={submit}>
                 <label htmlFor="block-name">public leaderboard</label>
-                <input id="block-name" name="name" value={name} required minLength={2} maxLength={20}
+                <input
+                  id="block-name" name="name" value={name} required minLength={2} maxLength={20}
                   disabled={saving} autoComplete="off" autoCapitalize="off" spellCheck={false}
                   aria-label="Name or username" placeholder="name or username"
-                  onChange={event => { setName(event.target.value); setError(''); }} />
+                  onChange={event => {
+                    setName(event.target.value);
+                    setError('');
+                    setTaken(false);
+                    setShowKey(false);
+                    setKey('');
+                  }}
+                />
+                {showKey && (
+                  <input
+                    ref={keyInput} id="block-key" name="key" value={key} required maxLength={40}
+                    disabled={saving} autoComplete="off" autoCapitalize="characters" spellCheck={false}
+                    aria-label="Device key" placeholder="XXXX-XXXX-XXXX-XXXX-XXXX"
+                    onChange={event => { setKey(event.target.value); setError(''); }}
+                  />
+                )}
                 {error && <p className="block-error" role="alert">{error}</p>}
-                <button type="submit" className="primary" disabled={saving || name.trim().length < 2}>
-                  {saving ? 'checking name…' : 'post score'}
+                {taken && !showKey && (
+                  <button type="button" className="block-claim" onClick={() => { setShowKey(true); setError(''); }}>
+                    this is my name
+                  </button>
+                )}
+                <button
+                  type="submit" className="primary"
+                  disabled={saving || name.trim().length < 2 || (showKey && key.trim().length < 20)}
+                >
+                  {saving ? 'checking…' : 'post score'}
                 </button>
               </form>
-            ) : !ticket && <p>Offline run. This score is saved on this device only.</p>}
+            ) : !session && (
+              rejectReason
+                ? <p className="block-error" role="alert">{rejectReason}</p>
+                : <p>Offline run. This score is saved on this device only.</p>
+            )}
           </>
         )}
         {isMenu ? (

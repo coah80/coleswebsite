@@ -59,7 +59,7 @@ export function Board({ game, links, pause, move }: BoardProps) {
 
   return (
     <div className="block-board" role="group" aria-label="Playfield"
-      onClick={event => { if (event.target === event.currentTarget) move('turn'); }}>
+      onClick={event => { if (event.isTrusted && event.target === event.currentTarget) move('turn'); }}>
       {pieces.map(piece => (
         <Block {...piece} key={piece.id + '-' + piece.x + '-' + piece.y}
           state="placed" link={links[piece.kind]} pause={pause} />

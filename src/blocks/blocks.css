@@ -139,6 +139,55 @@ a.block-card:focus-visible .bent-card > path { stroke-width: 3px; }
 .block-final strong { font-size: 40px; font-weight: 750; }
 .block-final span, .block-receipt, .block-ranking .mine { color: var(--ctp-mauve); }
 .block-error { color: var(--ctp-red); font: 15px/1.35 var(--font-body); }
+.block-pauses-left { color: var(--ctp-peach); font: 500 14px/1.3 var(--font-data); }
+.block-claim {
+  justify-self: start;
+  min-height: 36px;
+  padding: 0;
+  color: var(--ctp-subtext1);
+  background: transparent;
+  font-size: 14px;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.block-key-box { display: grid; gap: 8px; }
+.block-dialog .block-key-toggle {
+  justify-self: start;
+  min-height: 36px;
+  padding: 0 12px;
+  border-radius: 8px;
+  border: 1px solid var(--ctp-surface1);
+  background: var(--ctp-mantle);
+  color: var(--ctp-subtext1);
+  font-size: 14px;
+}
+.block-key-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px 6px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--ctp-surface1);
+  background: var(--ctp-mantle);
+}
+.block-key-row code {
+  flex: 1;
+  min-width: 0;
+  overflow-x: auto;
+  font: 600 clamp(11px, 3vw, 13px)/1.2 var(--font-data);
+  letter-spacing: .03em;
+  color: var(--ctp-text);
+  user-select: all;
+  white-space: nowrap;
+}
+.block-dialog .block-key-row button {
+  min-height: 34px;
+  padding: 0 10px;
+  border-radius: 8px;
+  background: var(--ctp-surface0);
+  font-size: 13px;
+  flex-shrink: 0;
+}
 :is(.block-keys, .block-gestures) > div, .block-ranking li { min-height: 42px; border-bottom: 1px solid var(--ctp-surface0); }
 .block-keys kbd {
   display: inline-grid;
@@ -296,6 +345,7 @@ a.block-card:focus-visible .bent-card > path { stroke-width: 3px; }
   gap: calc(var(--cell) * .41);
 }
 .block-queue .block-card:not(:nth-child(2)) { opacity: .78; }
+.block-layout.block-hidden .block-card { opacity: 0; visibility: hidden; pointer-events: none; }
 .block-offline { display: block; margin-top: 12px; color: var(--ctp-peach); }
 .block-hints, .block-gestures, .block-hold button svg { display: none; }
 .block-gestures dd { color: var(--ctp-subtext0); }

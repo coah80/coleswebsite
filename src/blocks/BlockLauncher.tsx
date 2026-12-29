@@ -4,7 +4,7 @@ import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog';
 import type { BlocksProps } from './Blocks';
 import type { CardLink } from './BentCard';
 import { Leaderboard } from './Panels';
-import { startRun } from './scores';
+import { preloadTurnstile, startRun } from './scores';
 import './blocks.css';
 
 const load = () => import('./Blocks');
@@ -41,7 +41,8 @@ export function BlockLauncher({ links, children }: { links: CardLink[]; children
     setOpening(true);
     setError(false);
     try {
-      const [{ default: Blocks }, run] = await Promise.all([load(), startRun()]);
+      const { default: Blocks } = await load();
+      const run = await startRun();
       const origins = Array.from(document.querySelectorAll<HTMLElement>('[data-gravity-link-id]'), el => {
         const rect = el.getBoundingClientRect();
         return {
@@ -72,7 +73,11 @@ export function BlockLauncher({ links, children }: { links: CardLink[]; children
       <div className="block-launch" ref={root}>
         <button type="button" aria-label="Blocks" title="Blocks" ref={toggle}
           aria-expanded={expanded} disabled={opening}
-          onClick={() => { setExpanded(!expanded); setError(false); }}>
+          onClick={() => {
+            if (!expanded) void preloadTurnstile();
+            setExpanded(!expanded);
+            setError(false);
+          }}>
           <svg width="24" height="22" viewBox="0 0 24 22" fill="none" aria-hidden="true">
             {[[1, 4], [9, 4], [17, 4], [9, 12]].map(([x, y]) => (
               <rect key={x + '-' + y} x={x} y={y} width="6" height="6" rx="1.35" fill="currentColor" />
